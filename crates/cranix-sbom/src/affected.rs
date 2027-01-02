@@ -273,6 +273,21 @@ impl Evidence {
     }
 }
 
+/// The files that the builds of the components of a CycloneDX document
+/// read, by `bom-ref`. Modules that are linked in have those of the package.
+pub fn sources(targets: &[Target], evidence: &[(Evidence, Value)]) -> crate::spdx3::Sources {
+    let mut out = crate::spdx3::Sources::new();
+    for t in targets.iter().filter(|t| !t.bom_ref.contains('#')) {
+        for (_, st) in evidence.iter().filter(|(e, _)| e.is_about(t)) {
+            let read = ["compiled", "readByOthers"].iter();
+            let read = read.flat_map(|k| st["predicate"][k].as_array().into_iter().flatten());
+            let read = read.filter_map(|f| f["path"].as_str().map(str::to_string));
+            out.entry(t.bom_ref.clone()).or_default().extend(read);
+        }
+    }
+    out
+}
+
 /// A directory of the module cache or of `vendor` by the import path: the
 /// cache writes `golang.org/x/net@v0.1.0` and `github.com/!azure`.
 fn go_dir(dir: &str) -> String {
@@ -395,8 +410,28 @@ fn ids(f: &Finding) -> BTreeSet<String> {
 }
 
 /// The assessments as an OpenVEX document. The products are components by
-/// their `bom-ref`: another build of the same version may compile more.
-pub fn vex(dismissed: &[Dismissed], now: i64) -> Value {
+/// their `bom-ref`: another build of the same version may compile more. Other
+/// tools find products by their package URL alone, so one is given as well if
+/// the statement holds for every component of `targets` that has it.
+pub fn vex(dismissed: &[Dismissed], targets: &[Target], now: i64) -> Value {
+    let purl = |t: &Target| t.purls.first().cloned();
+    let product = |d: &Dismissed| {
+        let mut out = json!({ "@id": d.bom_ref });
+        let of = targets.iter().find(|t| t.bom_ref == d.bom_ref);
+        let holds = |t: &Target| {
+            let same = |o: &Dismissed| o.id == d.id && o.bom_ref == t.bom_ref;
+            dismissed.iter().any(same)
+        };
+        if let Some(p) = of.and_then(purl)
+            && targets
+                .iter()
+                .filter(|t| purl(t).as_ref() == Some(&p))
+                .all(holds)
+        {
+            out["identifiers"] = json!({ "purl": p });
+        }
+        out
+    };
     let statements: Vec<Value> = dismissed
         .iter()
         .map(|d| {
@@ -410,7 +445,7 @@ pub fn vex(dismissed: &[Dismissed], now: i64) -> Value {
             let files: Vec<&str> = d.not_compiled.iter().map(String::as_str).collect();
             json!({
                 "vulnerability": { "name": d.id, "aliases": d.aliases },
-                "products": [{ "@id": d.bom_ref }],
+                "products": [product(d)],
                 "status": "not_affected",
                 "justification": "vulnerable_code_not_present",
                 "impact_statement": format!(
@@ -454,6 +489,38 @@ mod tests {
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_purl_speaks_for_every_component_that_has_it() {
+        let target = |bom_ref: &str, purl: &str| Target {
+            bom_ref: bom_ref.into(),
+            purls: vec![purl.into()],
+            ..Default::default()
+        };
+        let dismissed = |bom_ref: &str| Dismissed {
+            id: "CVE-2026-0001".into(),
+            aliases: Vec::new(),
+            bom_ref: bom_ref.into(),
+            name: "a".into(),
+            version: "1".into(),
+            affected: Affected {
+                code: Code::Files(set(&["a.c"])),
+                source: Source::CveRecord,
+            },
+            not_compiled: set(&["a.c"]),
+            derivation: bom_ref.into(),
+        };
+        let targets = [
+            target("a.drv", "pkg:nix/a@1"),
+            target("b.drv", "pkg:nix/a@1"),
+        ];
+        let product = |d: &[Dismissed]| vex(d, &targets, 0)["statements"][0]["products"][0].clone();
+        assert_eq!(product(&[dismissed("a.drv")]), json!({ "@id": "a.drv" }));
+        assert_eq!(
+            product(&[dismissed("a.drv"), dismissed("b.drv")]),
+            json!({ "@id": "a.drv", "identifiers": { "purl": "pkg:nix/a@1" } })
+        );
     }
 
     #[test]

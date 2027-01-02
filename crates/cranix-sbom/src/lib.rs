@@ -6,22 +6,31 @@
 //! Paths without a version (sources, generated files) are no components;
 //! the dependencies of components pass through them. [`Meta`] from the
 //! evaluated packages adds licences, descriptions, homepages and CPEs.
-//! [`cyclonedx`] and [`spdx`] write the result; both are deterministic.
+//! [`cyclonedx`], [`spdx`] and [`spdx3`] write the result; all are deterministic.
 
+pub mod advisory;
 pub mod affected;
+pub mod artifact;
 pub mod binaries;
+pub mod bsi;
 pub mod compiled;
 pub mod cra;
 pub mod cyclonedx;
+pub mod diff;
 pub mod dsse;
 pub mod lock;
 pub mod patches;
 pub mod provenance;
+pub mod record;
 pub mod release;
 pub mod spdx;
+pub mod spdx3;
+pub mod vendored;
 pub mod vuln;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use cranix_core::{Derivation, StorePath};
@@ -31,11 +40,13 @@ use binaries::Embedded;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-/// A licence: an SPDX identifier, or a name when there is none.
+/// A licence: an SPDX identifier, a name when there is none, or several.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum License {
     Id(String),
     Name(String),
+    /// An SPDX licence expression, from a merged document.
+    Expression(String),
 }
 
 /// What the evaluated package says about a derivation (`meta`).
@@ -74,12 +85,16 @@ pub struct Component {
     /// Executables with statically linked code and no list of it,
     /// relative to their store path.
     pub unlisted: Vec<String>,
+    /// Why modules of its vendored dependencies are missing.
+    pub vendored_gaps: BTreeSet<String>,
     /// Whether the name and version are only words in the name of a
     /// derivation without a source, such as a configuration file.
     pub generated: bool,
     /// The derivation whose outputs it only arranges anew, as the modules
     /// of a kernel are.
     pub repackages: Option<String>,
+    /// The component as the merged CycloneDX document has it.
+    pub raw: Option<serde_json::Value>,
 }
 
 impl Component {
@@ -97,6 +112,11 @@ pub struct Sbom {
     pub deps: BTreeMap<String, BTreeSet<String>>,
     /// Components of merged documents, by key, depended on by the root.
     pub merged: Vec<Component>,
+    /// The store paths of the closure that belong to no component, such as
+    /// generated scripts and configuration files.
+    pub loose: Vec<String>,
+    /// Why paths of `loose` may have dependencies that no component lists.
+    pub loose_gaps: BTreeSet<String>,
     /// Paths with a version in their name whose derivation the store does
     /// not have, so that they are no components.
     pub unresolved: Vec<String>,
@@ -341,11 +361,14 @@ pub struct Options {
     pub scan_binaries: bool,
     /// Read lock files in the unpacked sources of packages.
     pub scan_sources: bool,
+    /// Outputs of parts that are shipped beside the roots, whose closures
+    /// the root depends on as well.
+    pub parts: Vec<StorePath>,
 }
 
-/// The derivations of vendored dependencies (`cargoDeps`, `goModules`)
-/// of the components whose outputs are missing from the store, with the
-/// output each names.
+/// The derivations of vendored dependencies, such as `cargoDeps`, of the
+/// components whose outputs are missing from the store, with the output
+/// each names.
 pub fn missing_vendor_drvs(store: &Store, sbom: &Sbom) -> Vec<(StorePath, String)> {
     let mut out = BTreeSet::new();
     for key in sbom.components.keys() {
@@ -355,24 +378,251 @@ pub fn missing_vendor_drvs(store: &Store, sbom: &Sbom) -> Vec<(StorePath, String
         let Ok(drv) = store.read_derivation(&d) else {
             continue;
         };
-        for var in ["cargoDeps", "goModules"] {
-            let Some(p) = drv.env.get(var) else { continue };
-            if store.resolve(p).exists() {
-                continue;
-            }
-            for i in drv.input_drvs.keys() {
-                let Ok(id) = store.read_derivation(i) else {
-                    continue;
-                };
-                if let Some((name, _)) = id.outputs.iter().find(|(_, o)| {
-                    o.path.as_ref().map(|x| store.dir.print(x)).as_deref() == Some(p.as_str())
-                }) {
-                    out.insert((i.clone(), name.clone()));
+        // The NuGet packages are known by their derivations.
+        let read = VENDORED.iter().filter(|(_, of)| *of != "nuget");
+        let mut missing: BTreeMap<StorePath, bool> = BTreeMap::new();
+        for (attr, _) in read {
+            for p in patches::attr(&drv, attr) {
+                if let Some((p, _)) = store.dir.to_store_path(&p)
+                    && !store.resolve(&store.dir.print(&p)).exists()
+                {
+                    *missing.entry(p).or_default() |= !installed(attr);
                 }
             }
         }
+        if missing.is_empty() {
+            continue;
+        }
+        for i in drv.input_drvs.keys() {
+            let Ok(id) = store.read_derivation(i) else {
+                continue;
+            };
+            // An installation is fetched, but not built for a list.
+            let named = id.outputs.iter().filter(|(_, o)| {
+                let any = o.path.as_ref().and_then(|p| missing.get(p));
+                any.is_some_and(|any| *any || id.is_fixed_output())
+            });
+            out.extend(named.map(|(name, _)| (i.clone(), name.clone())));
+        }
     }
     out.into_iter().collect()
+}
+
+/// Whether the attribute names installed modules. Packages use these names
+/// for other things too.
+fn installed(attr: &str) -> bool {
+    matches!(attr, "node_modules" | "nodeModules")
+}
+
+/// The attributes with the vendored dependencies of a package, and the
+/// ecosystem of the modules in them.
+const VENDORED: [(&str, &str); 19] = [
+    ("cargoDeps", "cargo"),
+    ("goModules", "golang"),
+    ("npmDeps", "npm"),
+    ("pnpmDeps", "npm"),
+    ("offlineCache", "npm"),
+    ("yarnOfflineCache", "npm"),
+    ("bunDeps", "npm"),
+    ("node_modules", "npm"),
+    ("nodeModules", "npm"),
+    ("mvnDeps", "maven"),
+    ("fetchedMavenDeps", "maven"),
+    ("mitmCache", "maven"),
+    ("gradleDeps", "maven"),
+    ("composerVendor", "composer"),
+    ("composerRepository", "composer"),
+    ("mixFodDeps", "hex"),
+    ("zigDeps", "generic"),
+    ("nugetDeps", "nuget"),
+    // `buildDotnetModule` drops `nugetDeps`, and sets this to `Release`.
+    ("dotnetBuildType", "nuget"),
+];
+
+/// The attributes with which `drv` has vendored dependencies.
+fn vendored(store: &Store, drv: &Derivation) -> Vec<(&'static str, &'static str)> {
+    let has = |(attr, _): &(&'static str, &'static str)| {
+        let v = patches::attr(drv, attr);
+        match installed(attr) {
+            true => v.iter().any(|p| store.dir.to_store_path(p).is_some()),
+            false => !v.is_empty(),
+        }
+    };
+    VENDORED.iter().copied().filter(has).collect()
+}
+
+/// The name of a vendored attribute for people.
+fn shown(attr: &str) -> &str {
+    match attr {
+        // It only tells that there are some.
+        "dotnetBuildType" => "nugetDeps",
+        a => a,
+    }
+}
+
+/// The modules in the vendored dependencies of `drv`, apart from crates and
+/// Go modules, and why some are missing.
+fn vendored_modules(store: &Store, drv: &Derivation) -> (Vec<Embedded>, BTreeSet<String>) {
+    let (mut all, mut gaps) = (BTreeSet::new(), BTreeSet::new());
+    for (attr, of) in vendored(store, drv) {
+        let name = shown(attr);
+        let mut lists = Vec::new();
+        match of {
+            "cargo" | "golang" => continue,
+            "nuget" => lists.push(Some(nuget(store, drv)).filter(|m| !m.found.is_empty())),
+            _ => {
+                for p in patches::attr(drv, attr) {
+                    lists.push(store.dir.to_store_path(&p).and_then(|(path, _)| {
+                        let path = store.readable_path(&path);
+                        vendored::read(&store.resolve(&p), attr, path.parent()?)
+                    }));
+                }
+            }
+        }
+        if lists.iter().all(Option::is_none) {
+            gaps.insert(format!("the dependencies in {name} are not listed"));
+            continue;
+        }
+        if lists.iter().any(|l| l.as_ref().is_none_or(|m| m.partial)) {
+            gaps.insert(format!("some of the dependencies in {name} are not listed"));
+        }
+        all.extend(lists.into_iter().flatten().flat_map(|m| m.found));
+    }
+    (all.into_iter().collect(), gaps)
+}
+
+/// The modules in a package by its derivation, and why some are missing.
+fn modules(
+    store: &Store,
+    d: &StorePath,
+    drv: &Derivation,
+    opts: &Options,
+) -> (Vec<Embedded>, BTreeSet<String>) {
+    let mut all = from_derivations(store, d, drv);
+    if opts.scan_sources {
+        all.extend(from_sources(store, drv));
+    }
+    let (vendored, gaps) = vendored_modules(store, drv);
+    all.extend(vendored);
+    // Each module once, whatever names it.
+    let mut seen = BTreeSet::new();
+    all.retain(|e| seen.insert(e.purl()));
+    (all, gaps)
+}
+
+/// The NuGet packages among the inputs of `drv`: downloads, packages
+/// unpacked from one, directories of them, and projects that it refers to.
+/// A `buildInputs` without any can hold packages of which nothing tells.
+fn nuget(store: &Store, drv: &Derivation) -> vendored::Modules {
+    let mut out = vendored::Modules::default();
+    let mut unknown: BTreeSet<String> = patches::attr(drv, "buildInputs").into_iter().collect();
+    for d in drv.input_drvs.keys() {
+        let Ok(i) = store.read_derivation(d) else {
+            out.partial = true;
+            continue;
+        };
+        let paths = printed_outputs(store, &i);
+        let named = paths.iter().any(|p| unknown.contains(p));
+        // A project among the other inputs is a tool of the build.
+        if !named && !patches::attr(&i, "dotnetBuildType").is_empty() {
+            continue;
+        }
+        if let Some(m) = nuget_of(store, &i, 0) {
+            out.found.extend(m.found);
+            out.partial |= m.partial;
+            unknown.retain(|p| !paths.contains(p));
+        }
+    }
+    out.partial |= !unknown.is_empty();
+    out
+}
+
+/// The paths of the outputs of `drv`.
+fn printed_outputs(store: &Store, drv: &Derivation) -> Vec<String> {
+    let paths = drv.outputs.values().filter_map(|o| o.path.as_ref());
+    paths.map(|p| store.dir.print(p)).collect()
+}
+
+/// The NuGet packages that the output of `drv` holds, if it is known to
+/// hold some.
+fn nuget_of(store: &Store, drv: &Derivation, depth: usize) -> Option<vendored::Modules> {
+    let one = |name: &str, version: &str| {
+        let mut m = vendored::Modules::default();
+        m.add("nuget", name, version);
+        Some(m)
+    };
+    let of = |k: &str| patches::attr(drv, k).into_iter().next().unwrap_or_default();
+    if let Some(file) = drv.name.strip_suffix(".nupkg") {
+        // The name can end with a number as well.
+        let version = of("version");
+        let name = file.strip_suffix(&version);
+        let name = name.and_then(|n| n.strip_suffix('.'));
+        return match name.filter(|_| !version.is_empty()) {
+            Some(name) => one(name, &version),
+            None => vendored::nupkg(&drv.name).and_then(|(n, v)| one(&n, &v)),
+        };
+    }
+    // A project that is a package itself has those that it needs.
+    if !of("dotnetBuildType").is_empty() {
+        let mut m = nuget(store, drv);
+        m.add("nuget", &of("pname"), &of("version"));
+        return Some(m);
+    }
+    // The packages of an SDK are built from its source.
+    let hooks = patches::attr(drv, "nativeBuildInputs");
+    if hooks.iter().any(|h| h.ends_with("-nuget-package-hook")) {
+        return one(&of("pname"), &of("version"));
+    }
+    let farm = drv.name.ends_with("nuget-deps");
+    let (mut all, mut any) = (vendored::Modules::default(), false);
+    // What a directory is made of.
+    let mut unknown: BTreeSet<String> = match farm {
+        true => patches::attr(drv, "paths").into_iter().collect(),
+        false => BTreeSet::new(),
+    };
+    for d in drv.input_drvs.keys() {
+        let Ok(i) = store.read_derivation(d) else {
+            continue;
+        };
+        if i.name.ends_with(".nupkg") && !farm {
+            let (name, version) = (of("pname"), of("version"));
+            if !name.is_empty() && !version.is_empty() {
+                return one(&name, &version);
+            }
+        }
+        if (i.name.ends_with(".nupkg") || farm && depth < 4)
+            && let Some(m) = nuget_of(store, &i, depth + 1)
+        {
+            any = true;
+            all.partial |= m.partial;
+            all.found.extend(m.found);
+            let paths = printed_outputs(store, &i);
+            unknown.retain(|p| !paths.contains(p));
+        }
+    }
+    all.partial |= !unknown.is_empty();
+    any.then_some(all)
+}
+
+/// Why `c` may have dependencies that it does not list.
+pub(crate) fn gaps(store: &Store, c: &Component) -> Vec<String> {
+    let mut out = Vec::new();
+    if !c.unlisted.is_empty() {
+        out.push(format!(
+            "binaries that do not list the code linked into them (see cranix:unlisted-binary): {}",
+            c.unlisted.len()
+        ));
+    }
+    let drv = store.dir.parse(&c.key).ok();
+    if let Some(drv) = drv.and_then(|d| store.read_derivation(&d).ok()) {
+        // Crates and Go modules can come from the binaries as well.
+        let old = vendored(store, &drv).into_iter();
+        let old = old.filter(|(_, of)| matches!(*of, "cargo" | "golang"));
+        let old = old.filter(|(_, of)| !c.embedded.iter().any(|e| e.ecosystem == *of));
+        out.extend(old.map(|(a, _)| format!("the dependencies in {a} are not listed")));
+        out.extend(c.vendored_gaps.iter().cloned());
+    }
+    out
 }
 
 /// `crate-<name>-<version>.tar.gz`, the downloads `importCargoLock` makes.
@@ -477,52 +727,74 @@ fn vendored_lock(dir: &Path) -> Option<String> {
 /// The contents of the first member of a `.tar.gz` file named `name` at
 /// the top or one directory down.
 pub fn tar_gz_member(path: &Path, name: &str) -> Option<String> {
-    use std::io::Read;
     let f = std::fs::File::open(path).ok()?;
-    let mut r = flate2::read::GzDecoder::new(std::io::BufReader::new(f));
+    let r = flate2::read::GzDecoder::new(std::io::BufReader::new(f));
+    let mut found = None;
+    tar_members(r, |member, body| {
+        let depth = member.matches('/').count();
+        if member.rsplit('/').next() != Some(name) || depth > 1 {
+            return ControlFlow::Continue(());
+        }
+        let mut text = String::new();
+        let read = body.take(vendored::LIMIT).read_to_string(&mut text);
+        found = read.ok().map(|_| text);
+        ControlFlow::Break(())
+    });
+    found
+}
+
+/// Calls `visit` with the name, without a leading `./`, and the contents of
+/// each file in the tar archive `r`, until it breaks. Returns whether it did
+/// or the archive ended as it should.
+fn tar_members(
+    mut r: impl Read,
+    mut visit: impl FnMut(&str, &mut dyn Read) -> ControlFlow<()>,
+) -> bool {
     let mut hdr = [0u8; 512];
     let mut long_name: Option<String> = None;
     loop {
-        r.read_exact(&mut hdr).ok()?;
+        if r.read_exact(&mut hdr).is_err() {
+            return false;
+        }
         if hdr.iter().all(|&b| b == 0) {
-            return None;
+            return true;
         }
         let field = |a: usize, b: usize| {
             let raw = &hdr[a..b];
             String::from_utf8_lossy(&raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())])
                 .into_owned()
         };
-        let size = usize::from_str_radix(field(124, 136).trim(), 8).unwrap_or(0);
-        let kind = hdr[156];
-        let prefix = field(345, 500);
-        let mut member = long_name.take().unwrap_or_else(|| {
-            if prefix.is_empty() {
-                field(0, 100)
-            } else {
-                format!("{prefix}/{}", field(0, 100))
+        let size = u64::from_str_radix(field(124, 136).trim(), 8).unwrap_or(0);
+        let mut body = (&mut r).take(size);
+        match hdr[156] {
+            // The long name of the next member, by GNU and by POSIX.
+            kind @ (b'L' | b'x') => {
+                let mut text = Vec::new();
+                let _ = (&mut body).take(1 << 20).read_to_end(&mut text);
+                let text = String::from_utf8_lossy(&text);
+                let name = match kind {
+                    b'L' => Some(text.trim_end_matches('\0')),
+                    _ => text
+                        .lines()
+                        .find_map(|l| l.split_once(' ')?.1.strip_prefix("path=")),
+                };
+                long_name = name.map(str::to_string).or(long_name);
             }
-        });
-        let padded = size.div_ceil(512) * 512;
-        let mut body = vec![0u8; padded];
-        r.read_exact(&mut body).ok()?;
-        body.truncate(size);
-        match kind {
-            // GNU long name for the next member.
-            b'L' => {
-                long_name = Some(
-                    String::from_utf8_lossy(&body)
-                        .trim_end_matches('\0')
-                        .to_string(),
-                )
-            }
-            b'0' | 0 => {
-                member = member.trim_start_matches("./").to_string();
-                let depth = member.matches('/').count();
-                if member.rsplit('/').next() == Some(name) && depth <= 1 {
-                    return String::from_utf8(body).ok();
+            kind => {
+                let name = long_name.take().unwrap_or_else(|| match field(345, 500) {
+                    prefix if prefix.is_empty() => field(0, 100),
+                    prefix => format!("{prefix}/{}", field(0, 100)),
+                });
+                let name = name.trim_start_matches("./");
+                if matches!(kind, b'0' | 0) && visit(name, &mut body).is_break() {
+                    return true;
                 }
             }
-            _ => {}
+        }
+        let rest = body.limit() + (size.next_multiple_of(512) - size);
+        let skipped = std::io::copy(&mut (&mut r).take(rest), &mut std::io::sink());
+        if skipped.ok() != Some(rest) {
+            return false;
         }
     }
 }
@@ -671,7 +943,7 @@ pub fn collect(
     let (cands, by_output) = build_graph(store, drvs);
     // The runtime closure, with references.
     let mut refs: BTreeMap<StorePath, BTreeSet<StorePath>> = BTreeMap::new();
-    let mut todo: Vec<StorePath> = roots.to_vec();
+    let mut todo: Vec<StorePath> = roots.iter().chain(&opts.parts).cloned().collect();
     while let Some(p) = todo.pop() {
         if refs.contains_key(&p) {
             continue;
@@ -688,6 +960,7 @@ pub fn collect(
     let mut comps: BTreeMap<String, Component> = BTreeMap::new();
     let mut drv_cache: HashMap<StorePath, Option<Derivation>> = HashMap::new();
     let mut unresolved = Vec::new();
+    let mut loose_gaps = BTreeSet::new();
     for p in refs.keys() {
         let Some(d) = deriver(store, p, &by_output) else {
             continue;
@@ -707,6 +980,11 @@ pub fn collect(
             continue;
         };
         let (name, Some(version)) = name_version(&drv) else {
+            let of = vendored(store, &drv).into_iter().map(|(a, _)| shown(a));
+            loose_gaps.extend(of.map(|a| {
+                let p = store.dir.print(p);
+                format!("the dependencies in {a} of {p} are not listed")
+            }));
             continue;
         };
         let key = store.dir.print(&d);
@@ -720,6 +998,7 @@ pub fn collect(
             purls.extend(ecosystem_purls(&drv, &name, &version));
             let sources = sources(store, &drv);
             purls.extend(cpan_purl(&sources, &version));
+            let (embedded, vendored_gaps) = modules(store, &d, &drv, opts);
             Component {
                 key: key.clone(),
                 cpe: m.cpe.clone().unwrap_or_else(|| cpe(&name, &version)),
@@ -731,13 +1010,8 @@ pub fn collect(
                 generated: is_generated(&drv),
                 repackages: repackages(store, &drv).map(|k| store.dir.print(&k)),
                 patches: patches::of(store, &drv),
-                embedded: {
-                    let mut e = from_derivations(store, &d, &drv);
-                    if opts.scan_sources {
-                        e.extend(from_sources(store, &drv));
-                    }
-                    e
-                },
+                embedded,
+                vendored_gaps,
                 ..Default::default()
             }
         });
@@ -818,11 +1092,45 @@ pub fn collect(
         }
         deps.insert("root".into(), d);
     }
+    for p in &opts.parts {
+        let on = match comp_of(p) {
+            Some(k) => BTreeSet::from([k]),
+            None => reach(p, &refs, &comp_of, &mut reach_memo, &mut BTreeSet::new()),
+        };
+        let on = on.into_iter().filter(|k| *k != root.key);
+        deps.entry(root.key.clone()).or_default().extend(on);
+    }
+    let loose = refs
+        .keys()
+        .filter(|p| !drv_of.contains_key(*p))
+        .map(|p| store.dir.print(p))
+        .collect::<Vec<_>>();
+    if opts.scan_binaries {
+        for p in &loose {
+            let real = store.resolve(p);
+            walk_files(&real, &mut |f| {
+                let why = match binaries::inspect(f) {
+                    Some(i) if i.unlisted => "does not list the code linked into it",
+                    Some(i) if !i.embedded.is_empty() => "has modules that are not listed",
+                    _ => return,
+                };
+                let below = f.strip_prefix(&real).unwrap_or(Path::new(""));
+                let sep = if below.as_os_str().is_empty() {
+                    ""
+                } else {
+                    "/"
+                };
+                loose_gaps.insert(format!("{p}{sep}{} {why}", below.display()));
+            });
+        }
+    }
     Ok(Sbom {
         root,
         components: comps,
         deps,
         merged: Vec::new(),
+        loose,
+        loose_gaps,
         unresolved,
     })
 }
@@ -875,6 +1183,7 @@ pub fn collect_build_time(
         let sources = sources(store, drv);
         purls.extend(cpan_purl(&sources, &version));
         let key = store.dir.print(d);
+        let (embedded, vendored_gaps) = modules(store, d, drv, opts);
         let mut c = Component {
             key: key.clone(),
             cpe: m.cpe.clone().unwrap_or_else(|| cpe(&name, &version)),
@@ -891,14 +1200,10 @@ pub fn collect_build_time(
             generated: is_generated(drv),
             repackages: repackages(store, drv).map(|k| store.dir.print(&k)),
             patches: patches::of(store, drv),
-            embedded: from_derivations(store, d, drv),
+            embedded,
+            vendored_gaps,
             ..Default::default()
         };
-        if opts.scan_sources {
-            c.embedded.extend(from_sources(store, drv));
-            c.embedded.sort();
-            c.embedded.dedup();
-        }
         if opts.scan_binaries && c.paths.iter().all(|p| store.resolve(p).exists()) {
             scan_component(store, &mut c);
         }
@@ -966,6 +1271,8 @@ pub fn collect_build_time(
         components: comps,
         deps,
         merged: Vec::new(),
+        loose: Vec::new(),
+        loose_gaps: BTreeSet::new(),
         unresolved: Vec::new(),
     })
 }

@@ -280,6 +280,27 @@ pub const FLAKE_OPTS: &[Opt] = &[
     ),
 ];
 
+/// The profile of an SBOM.
+const SBOM_PROFILE: Opt = o!(
+    &["--profile"],
+    &[OneOf(&["bsi"])],
+    "the guideline whose fields an SBOM has to have: BSI TR-03183-2"
+);
+const CREATOR: Opt = o!(
+    &["--creator"],
+    &[Any],
+    "the email address or URL of who makes the SBOM, default the setting sbom-creator"
+);
+const MERGE: Opt = o!(
+    &["--merge"],
+    &[File],
+    "merge the components of another SBOM document"
+);
+const PART: Opt = o!(
+    &["--part"],
+    &[Installable],
+    "add a package that is shipped and that the other does not refer to, such as a boot loader"
+);
 const EXPR: Opt = o!(
     &["-E", "--expr"],
     &[Any],
@@ -1386,17 +1407,27 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     Cmd {
         name: "sbom",
-        subs: &[c!(
-            "lock",
-            &[o!(&["-o", "--output"], &[File], "write the SBOM to PATH")],
-            Some(File)
-        )],
+        subs: &[
+            c!(
+                "lock",
+                &[o!(&["-o", "--output"], &[File], "write the SBOM to PATH")],
+                Some(File)
+            ),
+            c!(
+                "check",
+                &[
+                    SBOM_PROFILE,
+                    o!(&["--json"], &[], "print the missing fields as JSON")
+                ],
+                Some(File)
+            ),
+        ],
         opts: &[
             EXPR,
             ATTR,
             o!(
                 &["--format"],
-                &[OneOf(&["cyclonedx", "spdx"])],
+                &[OneOf(&["cyclonedx", "spdx", "spdx3"])],
                 "the SBOM format, default cyclonedx"
             ),
             o!(&["-o", "--output"], &[File], "write the SBOM to PATH"),
@@ -1420,10 +1451,19 @@ pub const COMMANDS: &[Cmd] = &[
                 &[],
                 "do not fetch the vendored dependencies of fixed-output derivations"
             ),
+            MERGE,
+            PART,
+            SBOM_PROFILE,
+            CREATOR,
             o!(
-                &["--merge"],
+                &["--sources"],
                 &[File],
-                "merge the components of another SBOM document"
+                "list the source files that the compilers read, with --format spdx3"
+            ),
+            o!(
+                &["--write-vex"],
+                &[File],
+                "write the vulnerabilities that patches fix, as OpenVEX"
             ),
         ],
         args: Some(Installable),
@@ -1641,6 +1681,13 @@ pub const COMMANDS: &[Cmd] = &[
                         &[File],
                         "the builds' compiled source files, as a statement of compiled-sources or a directory of records"
                     ),
+                    o!(
+                        &["--artifact"],
+                        &[Installable],
+                        "a file that is shipped, or a package that makes some"
+                    ),
+                    PART,
+                    MERGE,
                     o!(&["--source-archive"], &[], "keep the sources as well"),
                     o!(
                         &["--sign"],
@@ -1657,6 +1704,8 @@ pub const COMMANDS: &[Cmd] = &[
                         &[],
                         "list the dependencies in lock files of the sources"
                     ),
+                    SBOM_PROFILE,
+                    CREATOR,
                     o!(
                         &["--db"],
                         &[File],
@@ -1730,6 +1779,134 @@ pub const COMMANDS: &[Cmd] = &[
                 Some(File)
             ),
             c!(
+                "diff",
+                &[
+                    o!(&["--json"], &[], "write the changes as JSON"),
+                    o!(&["-o", "--output"], &[File], "write to PATH"),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                    o!(
+                        &["--fail-on"],
+                        &[OneOf(&[
+                            "any",
+                            "low",
+                            "medium",
+                            "high",
+                            "critical",
+                            "exploited"
+                        ])],
+                        "exit with status 2 on a new finding of this severity or higher, or one known to be exploited"
+                    ),
+                ],
+                Some(File)
+            ),
+            c!(
+                "record",
+                &[
+                    o!(&["--at"], &[Any], "when it happened, default now"),
+                    o!(&["--note"], &[Any], "what you want to add"),
+                    o!(
+                        &["--release"],
+                        &[File],
+                        "an affected release, default those that the scan finds"
+                    ),
+                    o!(
+                        &["--notify"],
+                        &[OneOf(&["yes", "no"])],
+                        "whether a notification is due"
+                    ),
+                    o!(&["--by"], &[Any], "who decided"),
+                    o!(&["--reason"], &[Any], "why it was decided so"),
+                    o!(
+                        &["--notification"],
+                        &[OneOf(&["early-warning", "notification", "final-report"])],
+                        "what was submitted"
+                    ),
+                    o!(
+                        &["--reference"],
+                        &[Any],
+                        "what the reporting platform calls the submission"
+                    ),
+                    o!(&["--file"], &[File], "a file that was submitted"),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                ],
+                Some(File)
+            ),
+            c!(
+                "advisory",
+                &[
+                    o!(
+                        &["--publisher"],
+                        &[File],
+                        "a JSON file with the name, namespace and contact_details of the manufacturer"
+                    ),
+                    o!(
+                        &["--revise"],
+                        &[File],
+                        "the earlier document, whose texts and history are kept"
+                    ),
+                    o!(
+                        &["--final"],
+                        &[],
+                        "write no draft, if all texts are written"
+                    ),
+                    o!(
+                        &["--id"],
+                        &[Any],
+                        "the identifier of the document, default the first vulnerability"
+                    ),
+                    o!(&["--summary"], &[Any], "what changed in this revision"),
+                    o!(&["-o", "--output"], &[File], "write to PATH"),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                ],
+                Some(File)
+            ),
+            c!("find", &[], Some(File)),
+            c!(
                 "report",
                 &[
                     o!(
@@ -1765,11 +1942,18 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             c!(
                 "verify",
-                &[o!(
-                    &["--public-key"],
-                    &[Any],
-                    "a public key or a file with one, to trust as well"
-                )],
+                &[
+                    o!(
+                        &["--artifact"],
+                        &[File],
+                        "a file that the releases have to name"
+                    ),
+                    o!(
+                        &["--public-key"],
+                        &[Any],
+                        "a public key or a file with one, to trust as well"
+                    )
+                ],
                 Some(File)
             ),
         ],

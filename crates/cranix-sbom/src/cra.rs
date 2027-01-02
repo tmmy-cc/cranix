@@ -11,7 +11,9 @@ use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::artifact::Artifact;
 use crate::provenance::STATEMENT_TYPE;
+use crate::record::Record;
 use crate::spdx::rfc3339;
 use crate::vuln::{Finding, Severity};
 
@@ -27,6 +29,9 @@ pub const COMPILED: &str = "compiled-sources.json";
 pub const SCAN: &str = "scan.json";
 pub const NOT_COMPILED: &str = "not-compiled.vex.json";
 pub const SOURCES: &str = "sources.tar.gz";
+/// The directory with the provenance and the sources of the parts that were
+/// included.
+pub const PARTS: &str = "parts";
 /// The directory with the assessments of people.
 pub const VEX: &str = "vex";
 
@@ -72,6 +77,12 @@ pub fn parse_time(s: &str) -> Option<i64> {
             let o = number(h, 2)? * HOUR + number(m, 2)? * 60;
             if z.starts_with('-') { -o } else { o }
         }
+    };
+    // Parts of a second do not count.
+    let clock = match clock.split_once('.') {
+        Some((c, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => c,
+        Some(_) => return None,
+        None => clock,
     };
     let clock: Vec<&str> = clock.split(':').collect();
     let (h, min, sec) = match clock[..] {
@@ -149,6 +160,8 @@ pub struct Release {
     pub digest: String,
     /// The findings that were open, by identifier and component.
     pub findings: BTreeMap<String, BTreeMap<String, Seen>>,
+    /// The files that are shipped.
+    pub artifacts: Vec<Artifact>,
     subject: Vec<(String, String)>,
 }
 
@@ -203,6 +216,12 @@ impl Release {
             support_until: time("supportUntil")?,
             digest: Hash::sha256(data).to_base16(),
             findings,
+            artifacts: p["artifacts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(Artifact::read)
+                .collect::<Result<_>>()?,
             subject,
         })
     }
@@ -401,6 +420,24 @@ pub fn note_closed(state: &mut State, release: &Release, open: &[Finding]) {
     }
 }
 
+/// Text of an advisory on one line, with nothing that Markdown or
+/// HTML would act on.
+pub(crate) fn plain(s: &str) -> String {
+    let mut out = String::new();
+    for w in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for c in w.chars() {
+            if "\\`*_[]<>|#".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// How a vulnerability affects a release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -428,6 +465,8 @@ pub struct Case<'a> {
     pub fix_guessed: bool,
     /// Whether the database knows which vulnerabilities are exploited.
     pub knows_exploited: bool,
+    /// What was recorded about it.
+    pub records: Vec<&'a Record>,
     pub now: i64,
 }
 
@@ -504,6 +543,7 @@ impl Case<'_> {
                 }
                 v
             }).collect::<Vec<_>>(),
+            "records": self.records.iter().map(|r| r.json()).collect::<Vec<_>>(),
             "laterReleases": self.later().iter().map(|(product, r)| json!({
                 "product": product,
                 "version": r.map(|r| &r.version),
@@ -516,23 +556,6 @@ impl Case<'_> {
     pub fn markdown(&self) -> String {
         fn todo(what: &str) -> String {
             format!("**[TO FILL IN: {what}]**")
-        }
-        /// Text of an advisory on one line, with nothing that Markdown or
-        /// HTML would act on.
-        fn plain(s: &str) -> String {
-            let mut out = String::new();
-            for w in s.split_whitespace() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                for c in w.chars() {
-                    if "\\`*_[]<>|#".contains(c) {
-                        out.push('\\');
-                    }
-                    out.push(c);
-                }
-            }
-            out
         }
         let mut out = String::new();
         let mut line = |s: &str| {
@@ -607,6 +630,24 @@ impl Case<'_> {
         line("");
         line("These are the latest times: each is due without undue delay.");
         line("");
+        if !self.records.is_empty() {
+            line("## Records");
+            line("");
+            line("| Number | Time | Recorded | Event |");
+            line("|---|---|---|---|");
+            for r in &self.records {
+                let note = r.note.as_deref().map(|n| format!(" ({})", plain(n)));
+                line(&format!(
+                    "| {} | {} | {} | {}{} |",
+                    r.number,
+                    rfc3339(r.at),
+                    rfc3339(r.recorded),
+                    plain(&r.event.text()),
+                    note.unwrap_or_default()
+                ));
+            }
+            line("");
+        }
         line("## Releases");
         line("");
         line("| Product | Version | Released | Support until | Status |");
@@ -769,6 +810,7 @@ mod tests {
             summary: Some("a <b>bad</b>\n| bug".into()),
             severity: Severity::High,
             score: Some(8.0),
+            vector: None,
             matched: "nvd:x".into(),
             version: "1".into(),
             components: vec![("r".into(), "x".into(), None)],
@@ -857,6 +899,7 @@ mod tests {
             aware_guessed: false,
             fix_guessed: false,
             knows_exploited: true,
+            records: Vec::new(),
             now: day("2026-10-02T00:00Z"),
         };
         let later = |c: &Case| c.later()["p"].map(|r| r.version.clone());

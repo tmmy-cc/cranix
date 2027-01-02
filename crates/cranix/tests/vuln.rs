@@ -474,8 +474,8 @@ fn the_kernel_has_its_own_records() {
     assert_eq!(
         r["fixedInSeries"],
         json!([
-            { "id": "CVE-2025-1", "version": "6.18.70", "fixed": "6.18.34", "source": "osv:Linux/Kernel" },
-            { "id": "CVE-2025-5", "version": "6.18.70", "fixed": "6.18.16", "source": "osv:Linux/Kernel" },
+            { "id": "CVE-2025-1", "name": "linux", "version": "6.18.70", "fixed": "6.18.34", "source": "osv:Linux/Kernel" },
+            { "id": "CVE-2025-5", "name": "linux", "version": "6.18.70", "fixed": "6.18.16", "source": "osv:Linux/Kernel" },
         ])
     );
 }
@@ -910,6 +910,12 @@ fn code_that_was_not_compiled() {
         v["statements"][0]["justification"],
         "vulnerable_code_not_present"
     );
+    let product = |p: &str| {
+        let all = v["statements"].as_array().unwrap().iter();
+        let mut of = all.map(|s| &s["products"][0]);
+        of.any(|q| q["@id"] == drv && q["identifiers"]["purl"] == p)
+    };
+    assert!(product("pkg:nix/prog@1.0"), "{v}");
     let (_, out, err) = env.scan(&["--vex", &vex]);
     let mut found = ids(&out);
     found.sort();

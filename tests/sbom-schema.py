@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validates CycloneDX 1.6 and SPDX 2.3 JSON documents against the schemas
+"""Validates CycloneDX 1.6, SPDX 2.3 and SPDX 3.0.1 JSON documents against the schemas
 in crates/cranix-sbom/tests/schemas. Needs the `jsonschema` package:
 
     nix shell nixpkgs#python3Packages.jsonschema -c python3 tests/sbom-schema.py FILE...
@@ -31,8 +31,10 @@ def validator(doc):
         store.update({n: load(n) for n in ("spdx.schema.json", "jsf-0.82.schema.json")})
     elif doc.get("spdxVersion") == "SPDX-2.3":
         schema, store = load("spdx-2.3.schema.json"), {}
+    elif "@graph" in doc:
+        return jsonschema.Draft202012Validator(load("spdx-3.0.1.schema.json"))
     else:
-        raise SystemExit("neither CycloneDX nor SPDX 2.3")
+        raise SystemExit("neither CycloneDX nor SPDX 2.3 or 3.0.1")
     try:
         from referencing import Registry, Resource
 
@@ -65,11 +67,18 @@ def generated():
         ' builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; }; in p // { meta.license = { spdxId = "MIT"; }; }'
     )
     out = []
-    for fmt in ("cyclonedx", "spdx"):
-        f = os.path.join(tmp, f"demo.{fmt}.json")
+    bsi = ("--profile", "bsi", "--creator", "sbom@example.org")
+    for name, fmt, extra in (
+        ("cyclonedx", "cyclonedx", ()),
+        ("spdx", "spdx", ()),
+        ("spdx3", "spdx3", ()),
+        ("bsi", "cyclonedx", bsi),
+        ("bsi-spdx3", "spdx3", bsi),
+    ):
+        f = os.path.join(tmp, f"demo.{name}.json")
         env = dict(os.environ, XDG_DATA_HOME=os.path.join(tmp, "data"))
         subprocess.run([cranix, "--store", os.path.join(tmp, "store"), "--option", "substituters", "",
-                        "sbom", "--expr", expr, "--format", fmt, "-o", f], check=True, env=env)
+                        "sbom", "--expr", expr, "--format", fmt, *extra, "-o", f], check=True, env=env)
         out.append(f)
     return out
 

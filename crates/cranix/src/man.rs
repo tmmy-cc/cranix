@@ -217,6 +217,7 @@ const ABOUT: &[(&str, &str)] = &[
     ),
     ("sbom", "write the SBOM of a package or NixOS system"),
     ("sbom lock", "write the SBOM of a lock file"),
+    ("sbom check", "name the fields that an SBOM lacks"),
     (
         "provenance",
         "write SLSA provenance of the outputs, optionally signed",
@@ -254,6 +255,16 @@ const ABOUT: &[(&str, &str)] = &[
         "cra report",
         "draft the notifications about an exploited vulnerability",
     ),
+    ("cra diff", "tell what changed between two kept releases"),
+    (
+        "cra record",
+        "sign what was known and decided about a vulnerability, and when",
+    ),
+    (
+        "cra advisory",
+        "write a CSAF 2.0 security advisory for users",
+    ),
+    ("cra find", "name the kept releases that have a file"),
     (
         "cra verify",
         "check the signature and files of kept releases",
@@ -404,14 +415,46 @@ const DETAILS: &[(&str, &[&str])] = &[
     (
         "sbom",
         &[
-            "The argument is a Nix file or a flake installable, as for build. The SBOM lists the runtime closure of the outputs, in CycloneDX or SPDX format, on standard output or in the file of --output.",
+            "The argument is a Nix file or a flake installable, as for build. The SBOM lists the runtime closure of the outputs, in CycloneDX 1.6, SPDX 2.3 or SPDX 3.0.1 format, on standard output or in the file of --output. With --format spdx3, --sources names records of cranix compiled-sources, or a directory with them, and the document lists the source files that the compilers read.",
+            "With --profile bsi, the document has the data fields that version 2.1.0 of the guideline BSI TR-03183-2 requires, as far as they are known: the executable files and archives of each package with their SHA-512, the creators, licence expressions, a timestamp, and whether the dependencies are complete. The CVEs that patches fix are left out; --write-vex writes them as OpenVEX.",
+        ],
+    ),
+    (
+        "sbom check",
+        &[
+            "The argument is a CycloneDX or SPDX 3 document of any tool. Each line names a component, or the document, and the required fields of BSI TR-03183-2 that it lacks. The exit status is 2 when there are any. Whether the values are right, and whether components are missing, is not checked.",
         ],
     ),
     (
         "cra release",
         &[
             "The SBOM, the provenance, the lists of compiled source files, the assessments of --vex and the scan go to a directory named after the product and its version in the directory of --output, with a statement that names each file and its hash. Nothing is kept, and the exit status is 2, while a finding that nobody assessed reaches --fail-on, which is any finding by default.",
+            "Each --artifact is a file that is shipped, or a package that makes some, such as an image. The statement gives their sizes and digests. A package is refused unless its build needs the released one; of a file, no more than the digests is known. --part adds the runtime closure of a package that is shipped as well and that the other does not refer to, such as a boot loader, to the SBOM and the scan.",
             "The files are evidence. They are no statement of conformity.",
+        ],
+    ),
+    (
+        "cra diff",
+        &[
+            "The arguments are the directories of two kept releases, the older one first. Both are scanned with the same database, each with its own evidence and assessments. The report names the components that were added, removed or changed, and the vulnerabilities that are fixed, new, or no longer open for another reason, such as an assessment. With --fail-on, the exit status is 2 when a new vulnerability reaches it.",
+        ],
+    ),
+    (
+        "cra record",
+        &[
+            "The arguments are a vulnerability, the directory of the releases and an event: aware of its exploitation, decided whether a notification is due, submitted a notification, or fix-available. The record goes to the directory records in that of the releases, signed with the keys of secret-key-files. It has the time, the digests of the affected releases and of the files that were submitted, and the digest of the record before it. cra report takes its times from the records, and cra verify checks them when it is given the directory of the releases. A later record corrects an earlier one.",
+        ],
+    ),
+    (
+        "cra advisory",
+        &[
+            "The arguments are vulnerabilities and the directory of the releases. The advisory is a CSAF 2.0 document with the kept releases as products, and tells from their scans and assessments which are affected, fixed, not affected or under investigation. It is a draft, in which the texts for a person to write are marked, until --final is given, which refuses a document that still has such marks. --revise takes the texts, the identifier and the history from an earlier document.",
+        ],
+    ),
+    (
+        "cra find",
+        &[
+            "The first argument is a file, the second the directory of the releases. The releases that have a file with the same size and digests are named.",
         ],
     ),
     (

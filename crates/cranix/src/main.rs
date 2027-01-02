@@ -195,8 +195,12 @@ commands:
         [--derivation] [--no-recursive] [--all | --stdin] [-s | --substitute-on-destination]
   cache serve [--listen ADDR:PORT] [--sign] URL  serve a binary cache (e.g. s3://, gitlab://) over HTTP
   signer serve (--stdio | --socket PATH) [-k KEY]   sign paths for build machines (signer = ssh://…)
-  sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
+  sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx|spdx3] [-o FILE]
         [--build-time] [--scan-binaries] [--scan-sources] [--merge DOC]   SBOM of a package or NixOS system
+        [--part FILE|INSTALLABLE]                with a package that it does not refer to
+        [--profile bsi --creator EMAIL|URL]      with the fields that BSI TR-03183-2 asks for
+        [--write-vex FILE]                       the CVEs that patches fix, as OpenVEX
+  sbom check FILE [--profile bsi] [--json]      what an SBOM lacks for BSI TR-03183-2
   sbom lock Cargo.lock|package-lock.json        SBOM of a lock file
   provenance [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o FILE] [--sign] [--to URL]
                                                  SLSA provenance of the outputs, optionally signed
@@ -213,9 +217,17 @@ commands:
                                                  check an SBOM; exits 2 on findings, 3 on an old database
   cra release [FILE | INSTALLABLE] -o DIR [--product NAME] [--product-version V] [--support-until DATE]
               [--vex FILE] [--sources FILE|DIR] [--source-archive] [--sign]   keep the evidence of a release (EU CRA)
+              [--artifact FILE|INSTALLABLE] [--part FILE|INSTALLABLE] [--merge DOC]   and of what is shipped
   cra watch DIR [--all] [--dry-run] [--report FILE]   scan the kept releases and tell what is new
   cra report CVE DIR [--aware TIME] [--fix-available TIME] [--json] [-o FILE]   draft the notifications
-  cra verify RELEASE-DIR [--public-key KEY]      check a kept release
+  cra diff OLD NEW [--json] [-o FILE] [--fail-on LEVEL]   what changed between two kept releases
+  cra record CVE DIR aware|decided|submitted|fix-available [--at TIME]
+             [--notify yes|no --by NAME --reason TEXT] [--notification KIND --reference TEXT [--file FILE]]
+             [--note TEXT] [--release DIR]      sign what was known and decided, and when
+  cra advisory CVE... DIR --publisher FILE [--revise FILE] [--final] [--id ID] [--summary TEXT]
+             [-o FILE|DIR]                      a CSAF 2.0 advisory for users
+  cra find FILE DIR                              name the kept releases that have a file
+  cra verify RELEASE-DIR [--artifact FILE] [--public-key KEY]   check a kept release
   key generate-secret (--key-name NAME | --pkcs11 URI) | key convert-secret-to-public [--pkcs11 URI] < KEY
   key convert-public-to-pem < PUBKEY              a public key for cosign verify --key
   completion bash|zsh|fish                       print a shell completion script

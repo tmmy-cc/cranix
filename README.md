@@ -404,8 +404,9 @@ Keys and session tokens go to curl on its standard input and never appear
 in messages, which show cache URLs with their secrets redacted.
 
 **SBOMs.** `cranix sbom INSTALLABLE` (or a file, `--expr`, `-A`) writes a
-software bill of materials as CycloneDX 1.6 JSON, or SPDX 2.3 JSON with
-`--format spdx`, to standard output or `-o FILE`. It builds or substitutes
+software bill of materials as CycloneDX 1.6 JSON, as SPDX 2.3 JSON with
+`--format spdx` or as SPDX 3.0.1 JSON-LD with `--format spdx3`, to standard
+output or `-o FILE`. It builds or substitutes
 the outputs and follows their runtime references; for a path from the host
 store, the references come from a scan for the hashes of the build graph.
 `--build-time` takes the build graph instead and needs no outputs.
@@ -431,10 +432,15 @@ store, the references come from a scan for the hashes of the build graph.
   the kernel and `hardware.firmware`.
 * Linked code, by default from the derivations: crate downloads
   (`crate-NAME-VERSION.tar.gz`), the `Cargo.lock` of the vendored
-  `cargoDeps` (a tarball or directory) and the `modules.txt` of
-  `goModules`, which are fetched when missing (`--no-fetch-deps` keeps to
-  what is in the store). They are listed below the package as nested
-  components with `cranix:found-in`.
+  `cargoDeps` (a tarball or directory), the `modules.txt` of `goModules`, and
+  the downloads of npm, pnpm, Yarn, Bun, NuGet, Maven, Gradle, Composer, Mix
+  and Zig. They are fetched when missing (`--no-fetch-deps` keeps to
+  what is in the store), and listed below the package as nested
+  components with `cranix:found-in`. Packages that a lock file of npm or
+  Composer marks as only for development are left out, unless Composer
+  installed them. The other package
+  managers do not mark them, so that their lists also have tools of the build,
+  such as the plugins of Maven.
 * `--scan-binaries` also reads ELF and Mach-O files: the module list of Go
   binaries and the crate list `cargo auditable` writes into `.dep-v0`, and
   names executables with statically linked code and no such list
@@ -442,16 +448,36 @@ store, the references come from a scan for the hashes of the build graph.
   `Cargo.lock` and `package-lock.json` files in unpacked sources.
 * `cranix sbom lock Cargo.lock|package-lock.json` writes the SBOM of a lock
   file, and `--merge DOC` adds the components of CycloneDX documents to an
-  SBOM.
-* The output is deterministic: no timestamp, components and dependencies
-  sorted, and the serial number (SPDX: the namespace) a UUID made from the
-  content. SPDX requires a creation time; it is `SOURCE_DATE_EPOCH`, else
+  SBOM, with their licences, creators, hashes and the components inside them.
+  Of several with the same `bom-ref`, the first stays. `--part PACKAGE` adds a
+  package that is shipped as well, such as a boot loader.
+* SPDX 3.0.1 has a `build_Build` for each derivation. `--sources FILE|DIR`, with
+  the records of `cranix compiled-sources`, lists the source files that the
+  compilers read as inputs of the build, which `sbom-cve-check` uses to leave
+  out CVEs in code that was not compiled. Name such a file `*.spdx.json` for it.
+* `--profile bsi` writes a CycloneDX or SPDX 3.0.1 document with the data fields that the
+  guideline [BSI TR-03183-2](https://www.bsi.bund.de/dok/TR-03183-en), version
+  2.1.0, requires. Each package contains its executable files and archives with
+  their SHA-512. Creators are homepages or project pages, licences are SPDX
+  expressions, `compositions` says whether the dependencies are complete, and
+  the property `cranix:incomplete` why they are not.
+  `--creator EMAIL|URL`, or the setting `sbom-creator`, names who makes the
+  SBOM. The timestamp is `SOURCE_DATE_EPOCH`, else the current time. The CVEs
+  that patches fix are left out, and `--write-vex FILE` writes them as OpenVEX;
+  `vuln-scan` still takes them from the names of the patches.
+* `cranix sbom check FILE` names the required fields that a CycloneDX or SPDX 3
+  document of any tool lacks, by component, and exits with 2 if there are any.
+* Without a profile the output is deterministic: no timestamp, components and
+  dependencies sorted, and the serial number (SPDX: the namespace) a UUID made
+  from the content. SPDX requires a creation time; it is `SOURCE_DATE_EPOCH`, else
   the Unix epoch.
 
 ```sh
 cranix sbom nixpkgs#ripgrep -o ripgrep.cdx.json
 cranix sbom .#nixosConfigurations.target --build-time --format spdx -o system.spdx.json
 cranix sbom lock ./Cargo.lock -o deps.cdx.json
+cranix sbom .#app --profile bsi --creator security@example.org -o app.bsi.json
+cranix sbom check app.bsi.json
 ```
 
 **Vulnerability scanning.** `cranix vuln-scan SBOM` checks a CycloneDX
@@ -459,7 +485,7 @@ SBOM from `cranix sbom` against a local database of OSV advisories and NVD
 CVEs and fails while a finding that nobody assessed remains:
 
 ```sh
-cranix vuln-db update                      # OSV (PyPI, crates.io, npm, Go, Linux) the NVD feeds, KEV and EPSS
+cranix vuln-db update                      # OSV (PyPI, crates.io, npm, Go, NuGet, Maven, Packagist, Hex, Linux), the NVD feeds, KEV and EPSS
 cranix sbom .#app -o app.cdx.json
 cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --max-db-age 7d --report findings.json
 ```
@@ -513,7 +539,7 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --
   `epss`.
 * A vulnerability appears once per product and version, listing every
   component that maps to it.
-* `--vex FILE` (repeatable) reads OpenVEX 0.2.0 documents. A statement names
+* `--vex FILE` (repeatable) reads OpenVEX 0.2.0 and CSAF 2.0 documents. A statement names
   the vulnerability (or an alias), products by purl (a purl without a
   version names every version) or `bom-ref`, and a status. `not_affected`
   (which needs a `justification` or `impact_statement`) and `fixed` remove
@@ -536,7 +562,8 @@ Expat, Node.js and Python in the NVD. Another Nix package whose name differs
 from the product (`gtk4` against `gtk`) misses CVEs, and a name shared by
 unrelated software can match CVEs of the other one; a CPE in
 `meta.identifiers.cpe` with its vendor makes the match exact. CVEs that the NVD has not analysed are found for the
-kernel and for packages of PyPI, crates.io, npm and Go. Versions are compared by their release part and
+kernel and for packages of PyPI, crates.io, npm, Go, NuGet, Maven, Packagist
+and Hex. Versions are compared by their release part and
 an upstream patch release such as `p2` of `1.9.17p2`.
 NVD ranges written for another versioning scheme compare loosely.
 
@@ -546,7 +573,9 @@ manufacturer that concern vulnerabilities and their documentation:
 ```sh
 cranix cra release .#app -o releases --support-until 2031-12-31 --vex release.vex.json --sign
 cranix cra watch releases                  # what is new in the releases that are still supported
+cranix cra diff releases/app-1.4 releases/app-1.5   # what an update fixes, and what changed
 cranix cra report CVE-2026-1234 releases --aware 2026-12-30T14:05:00+01:00 -o CVE-2026-1234.md
+cranix cra advisory CVE-2026-1234 releases --publisher publisher.json -o draft.json   # CSAF 2.0, for users
 ```
 
 `release` keeps the SBOM, provenance, compiled source files, assessments and

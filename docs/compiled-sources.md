@@ -114,7 +114,10 @@ record of a rebuild with other outputs, so they dismiss nothing.
 `not_affected`, the justification `vulnerable_code_not_present`, and the files
 and the derivation in `impact_statement`. The products are the `bom-ref`s of the
 SBOM, which name the derivation: another build of the same version may compile
-more. In the report they are under `notCompiled`, and `withoutFiles` counts the
+more. The package URL is given as well for other tools, which do not know
+the `bom-ref`, unless another component of the SBOM has the same one and keeps
+the finding. Use the document with other tools only for the SBOM that it was made
+for. cranix goes by the `bom-ref`. In the report they are under `notCompiled`, and `withoutFiles` counts the
 findings whose affected files are not known.
 
 ## What counts

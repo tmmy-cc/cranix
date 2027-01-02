@@ -48,14 +48,25 @@
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Write the SBOM of a package or NixOS system.</p>
         <p class="Pp">The argument is a Nix file or a flake installable, as for build.
-            The SBOM lists the runtime closure of the outputs, in CycloneDX or SPDX
-            format, on standard output or in the file of --output.</p>
+            The SBOM lists the runtime closure of the outputs, in CycloneDX 1.6, SPDX
+            2.3 or SPDX 3.0.1 format, on standard output or in the file of --output.
+            With --format spdx3, --sources names records of cranix compiled-sources, or
+            a directory with them, and the document lists the source files that the
+            compilers read.</p>
+        <p class="Pp">With --profile bsi, the document has the data fields that version
+            2.1.0 of the guideline BSI TR-03183-2 requires, as far as they are known:
+            the executable files and archives of each package with their SHA-512, the
+            creators, licence expressions, a timestamp, and whether the dependencies are
+            complete. The CVEs that patches fix are left out; --write-vex writes them as
+            OpenVEX.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="SUBCOMMANDS"><a class="permalink" href="#SUBCOMMANDS">SUBCOMMANDS</a></h1>
         <dl class="Bl-tag">
           <dt id="lock"><a class="permalink" href="#lock"><b>lock</b></a></dt>
           <dd>Write the SBOM of a lock file. See <a href="cranix-sbom-lock.1.html"><b>cranix-sbom-lock</b>(1)</a>.</dd>
+          <dt id="check"><a class="permalink" href="#check"><b>check</b></a></dt>
+          <dd>Name the fields that an SBOM lacks. See <a href="cranix-sbom-check.1.html"><b>cranix-sbom-check</b>(1)</a>.</dd>
         </dl>
         </section>
         <section class="Sh">
@@ -68,7 +79,7 @@
             <i>VALUE</i></a></dt>
           <dd>Select the attribute at this path of the value.</dd>
           <dt id="format"><a class="permalink" href="#format"><b>--format</b>
-            <i>cyclonedx|spdx</i></a></dt>
+            <i>cyclonedx|spdx|spdx3</i></a></dt>
           <dd>The SBOM format, default cyclonedx.</dd>
           <dt id="o"><a class="permalink" href="#o"><b>-o</b>, <b>--output</b>
             <i>PATH</i></a></dt>
@@ -84,6 +95,23 @@
           <dt id="merge"><a class="permalink" href="#merge"><b>--merge</b>
             <i>PATH</i></a></dt>
           <dd>Merge the components of another SBOM document.</dd>
+          <dt id="part"><a class="permalink" href="#part"><b>--part</b>
+            <i>INSTALLABLE</i></a></dt>
+          <dd>Add a package that is shipped and that the other does not refer to, such
+              as a boot loader.</dd>
+          <dt id="profile"><a class="permalink" href="#profile"><b>--profile</b>
+            <i>bsi</i></a></dt>
+          <dd>The guideline whose fields an SBOM has to have: BSI TR-03183-2.</dd>
+          <dt id="creator"><a class="permalink" href="#creator"><b>--creator</b>
+            <i>VALUE</i></a></dt>
+          <dd>The email address or URL of who makes the SBOM, default the setting
+              sbom-creator.</dd>
+          <dt id="sources"><a class="permalink" href="#sources"><b>--sources</b>
+            <i>PATH</i></a></dt>
+          <dd>List the source files that the compilers read, with --format spdx3.</dd>
+          <dt id="write"><a class="permalink" href="#write"><b>--write-vex</b>
+            <i>PATH</i></a></dt>
+          <dd>Write the vulnerabilities that patches fix, as OpenVEX.</dd>
         </dl>
         </section>
         <section class="Sh">

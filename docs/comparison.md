@@ -223,13 +223,13 @@ Nix's single-process, single-machine shape:
   `uninstall` reverts exactly those changes; Nix's own installer has no
   uninstall command and documents the steps by hand. `--dry-run` prints the plan and `--root`
   runs against a fake root.
-* `cranix sbom` writes deterministic CycloneDX 1.6 and SPDX 2.3 SBOMs of a
+* `cranix sbom` writes deterministic CycloneDX 1.6, SPDX 2.3 and SPDX 3.0.1 SBOMs of a
   package or NixOS system from its runtime closure or build graph, with
   licences from `meta`, ecosystem purls, the crates and Go modules its
   derivations vendor, and optionally what Go and Rust binaries record; Nix
   has no SBOM command.
 * `cranix vuln-scan` checks such an SBOM against OSV and NVD data cached
-  locally, with OpenVEX assessments and exit codes for CI.
+  locally, with OpenVEX and CSAF assessments and exit codes for CI.
 * `cranix cra` keeps the evidence of a release, scans the kept releases for
   what is new and drafts the notifications that the EU Cyber Resilience Act
   asks for.

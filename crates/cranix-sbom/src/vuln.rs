@@ -324,6 +324,19 @@ pub fn cvss3_score(vector: &str) -> Option<f64> {
     })
 }
 
+/// The ecosystems whose advisories OSV has and the scan knows, apart from
+/// the kernel (`Linux`).
+pub const OSV_ECOSYSTEMS: [&str; 8] = [
+    "PyPI",
+    "crates.io",
+    "npm",
+    "Go",
+    "NuGet",
+    "Maven",
+    "Packagist",
+    "Hex",
+];
+
 /// The OSV ecosystem of a purl type.
 fn osv_ecosystem(purl_type: &str) -> Option<&'static str> {
     Some(match purl_type {
@@ -331,8 +344,63 @@ fn osv_ecosystem(purl_type: &str) -> Option<&'static str> {
         "cargo" => "crates.io",
         "npm" => "npm",
         "golang" => "Go",
+        "nuget" => "NuGet",
+        "maven" => "Maven",
+        "composer" => "Packagist",
+        "hex" => "Hex",
         _ => return None,
     })
+}
+
+/// The name of a package as the database has it, of one in a purl or in an
+/// advisory.
+fn osv_name(eco: &str, name: &str) -> String {
+    match eco {
+        "PyPI" => pypi_normalize(name),
+        "NuGet" | "Packagist" => name.to_lowercase(),
+        "Maven" => name.replacen('/', ":", 1),
+        _ => name.to_string(),
+    }
+}
+
+/// A version of a package for a comparison with [`compare_versions`]:
+/// `1.0` and `1.0.0` are the same in these ecosystems, and only the words
+/// for a pre-release come before the release. `31.1-jre` is 31.1, and
+/// `2.4.6-p3` follows 2.4.6.
+fn osv_version(eco: &str, v: &str) -> String {
+    let before: &[&str] = match eco {
+        "Maven" => &["alpha", "beta", "milestone", "rc", "cr", "snapshot"],
+        "Packagist" => &["alpha", "beta", "rc", "dev"],
+        "NuGet" => &[],
+        _ => return v.to_string(),
+    };
+    let release = release_part(v);
+    if release.is_empty() {
+        return v.to_string();
+    }
+    let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
+    let rest = v[release.len()..].split('+').next().unwrap_or("");
+    // All have five numbers, so that what follows them compares last.
+    let mut release = release.to_string();
+    for _ in release.split('.').count()..5 {
+        release.push_str(".0");
+    }
+    let word = rest.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+    let end = word.find(|c: char| !c.is_ascii_alphabetic());
+    let (word, after) = word.split_at(end.unwrap_or(word.len()));
+    let word = word.to_lowercase();
+    // `b2` is a beta, and `1.0a` is not.
+    let short = matches!(word.as_str(), "a" | "b" | "m");
+    let short = short && after.starts_with(|c: char| c.is_ascii_digit());
+    if eco == "NuGet" || word.is_empty() || short || before.contains(&word.as_str()) {
+        return format!("{release}{rest}");
+    }
+    let numbers = rest.split(|c: char| !c.is_ascii_digit());
+    for n in numbers.filter(|n| !n.is_empty()) {
+        release.push('.');
+        release.push_str(n);
+    }
+    release
 }
 
 fn pypi_normalize(n: &str) -> String {
@@ -556,20 +624,17 @@ fn code(a: &Value) -> (Option<BTreeSet<&str>>, BTreeSet<String>) {
 
 /// The severity of an OSV record: the highest CVSS 3 base score among its
 /// `severity` entries, else `database_specific.severity`.
-fn osv_severity(r: &Value) -> (Severity, Option<f64>) {
-    let score = r["severity"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s["score"].as_str())
-        .filter_map(cvss3_score)
-        .fold(None, |a: Option<f64>, s| Some(a.map_or(s, |a| a.max(s))));
-    match score {
-        Some(s) => (Severity::from_score(s), Some(s)),
+fn osv_severity(r: &Value) -> (Severity, Option<f64>, Option<&str>) {
+    let vectors = r["severity"].as_array().into_iter().flatten();
+    let vectors = vectors.filter_map(|s| s["score"].as_str());
+    let scores = vectors.filter_map(|v| Some((cvss3_score(v)?, v)));
+    match scores.max_by(|a, b| a.0.total_cmp(&b.0)) {
+        Some((s, v)) => (Severity::from_score(s), Some(s), Some(v)),
         None => (
             r["database_specific"]["severity"]
                 .as_str()
                 .map_or(Severity::Unknown, Severity::from_name),
+            None,
             None,
         ),
     }
@@ -582,7 +647,7 @@ impl DbWriter {
         if !r["withdrawn"].is_null() {
             return Ok(());
         }
-        let (sev, score) = osv_severity(r);
+        let (sev, score, vector) = osv_severity(r);
         let mut affected = Vec::new();
         for a in r["affected"].as_array().into_iter().flatten() {
             let (Some(eco), Some(name)) = (
@@ -593,14 +658,10 @@ impl DbWriter {
             };
             // `Go`, `PyPI`, also `Debian:12`-like ecosystems with versions.
             let eco = eco.split(':').next().unwrap_or(eco);
-            if !matches!(eco, "PyPI" | "crates.io" | "npm" | "Go" | "Linux") {
+            if eco != "Linux" && !OSV_ECOSYSTEMS.contains(&eco) {
                 continue;
             }
-            let name = if eco == "PyPI" {
-                pypi_normalize(name)
-            } else {
-                name.to_string()
-            };
+            let name = osv_name(eco, name);
             let ranges: Vec<Value> = a["ranges"]
                 .as_array()
                 .into_iter()
@@ -651,6 +712,7 @@ impl DbWriter {
             "summary": r["summary"],
             "severity": sev.name(),
             "score": score,
+            "vector": vector,
         });
         self.add(&advisory, &affected)
     }
@@ -668,14 +730,13 @@ impl DbWriter {
             return Ok(());
         };
         let metrics = &cve["metrics"];
-        let score = ["cvssMetricV31", "cvssMetricV30", "cvssMetricV2"]
+        let data = ["cvssMetricV31", "cvssMetricV30", "cvssMetricV2"]
             .iter()
-            .find_map(|k| {
-                metrics[*k]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(|m| m["cvssData"]["baseScore"].as_f64())
-            });
+            .map(|k| &metrics[*k][0]["cvssData"])
+            .find(|d| d["baseScore"].is_number());
+        let score = data.and_then(|d| d["baseScore"].as_f64());
+        let vector = data.and_then(|d| d["vectorString"].as_str());
+        let vector = vector.filter(|v| cvss3_score(v) == score);
         let sev = score.map_or(Severity::Unknown, Severity::from_score);
         let summary = cve["descriptions"]
             .as_array()
@@ -733,6 +794,7 @@ impl DbWriter {
             "id": id,
             "severity": sev.name(),
             "score": score,
+            "vector": vector,
             "summary": summary,
         });
         self.add(&advisory, &affected)
@@ -1022,6 +1084,19 @@ impl Db {
         Ok(())
     }
 
+    /// Whether it has advisories for the packages of an ecosystem.
+    fn has_ecosystem(&self, eco: &str) -> Result<bool> {
+        // `0` comes after `/`.
+        let (from, to) = (format!("osv:{eco}/"), format!("osv:{eco}0"));
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM affected WHERE key >= ? AND key < ?)",
+                [from, to],
+                |r| r.get(0),
+            )
+            .map_err(|e| unusable(&self.path, e))
+    }
+
     /// What is known of `key`, in the order of the published data. Each
     /// entry has the fields of the advisory and of what it affects.
     fn entries(&self, key: &str) -> Result<Vec<Value>> {
@@ -1076,6 +1151,34 @@ fn in_osv_range(events: &Value, v: &str) -> bool {
         }
     }
     affected
+}
+
+/// [`osv_matches`] for a package of the ecosystem `eco`, by its rules for
+/// versions.
+fn osv_matches_in(eco: &str, entry: &Value, version: &str) -> bool {
+    if !matches!(eco, "NuGet" | "Maven" | "Packagist") {
+        return osv_matches(entry, version);
+    }
+    let listed = json!({ "versions": entry["versions"] });
+    if osv_matches(&listed, version) {
+        return true;
+    }
+    // `dev-main` is at no place among the releases.
+    if release_part(version).is_empty() {
+        return false;
+    }
+    let mut ranges = json!({ "ranges": entry["ranges"] });
+    for range in ranges["ranges"].as_array_mut().into_iter().flatten() {
+        // Each event has one version, by what happened in it.
+        for event in range.as_array_mut().into_iter().flatten() {
+            for (_, v) in event.as_object_mut().into_iter().flatten() {
+                if let Some(s) = v.as_str() {
+                    *v = osv_version(eco, s).into();
+                }
+            }
+        }
+    }
+    osv_matches(&ranges, &osv_version(eco, version))
 }
 
 fn osv_matches(entry: &Value, version: &str) -> bool {
@@ -1137,7 +1240,7 @@ fn nvd_matches(e: &Value, version: &str) -> bool {
 }
 
 /// A component of the SBOM, as scanning sees it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Target {
     pub bom_ref: String,
     pub name: String,
@@ -1186,20 +1289,24 @@ impl Target {
 }
 
 /// The components of a CycloneDX document, nested ones included, with the
-/// purls of their `cranix:purl` properties.
+/// purls of their `cranix:purl` properties. A file without a purl or CPE is
+/// part of the component around it.
 pub fn targets(doc: &Value) -> Result<Vec<Target>> {
     if doc["bomFormat"] != "CycloneDX" {
         return Err("the SBOM is not a CycloneDX document".into());
     }
     let mut out = Vec::new();
     fn visit(c: &Value, out: &mut Vec<Target>) {
-        if let (Some(name), Some(r)) = (
-            c["name"].as_str(),
-            c["bom-ref"]
-                .as_str()
-                .or(c["purl"].as_str())
-                .or(c["name"].as_str()),
-        ) {
+        let part = c["type"] == "file" && !c["purl"].is_string() && !c["cpe"].is_string();
+        if !part
+            && let (Some(name), Some(r)) = (
+                c["name"].as_str(),
+                c["bom-ref"]
+                    .as_str()
+                    .or(c["purl"].as_str())
+                    .or(c["name"].as_str()),
+            )
+        {
             let mut purls: Vec<String> =
                 c["purl"].as_str().map(str::to_string).into_iter().collect();
             purls.extend(
@@ -1249,6 +1356,8 @@ pub struct Finding {
     pub summary: Option<String>,
     pub severity: Severity,
     pub score: Option<f64>,
+    /// The CVSS 3 vector that the score is from.
+    pub vector: Option<String>,
     /// `osv:<ecosystem>/<package>` or `nvd:<product>`.
     pub matched: String,
     pub version: String,
@@ -1305,6 +1414,8 @@ pub struct Other {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cleared {
     pub id: String,
+    /// The name of the component that is the kernel.
+    pub name: String,
     pub version: String,
     /// The version of the series that has the fix.
     pub fixed: String,
@@ -1466,6 +1577,19 @@ fn in_ecosystem(t: &Target) -> bool {
     })
 }
 
+/// The ecosystems of packages in `targets` for which `db` has no advisory.
+pub fn lacking_ecosystems(db: &Db, targets: &[Target]) -> Result<Vec<&'static str>> {
+    let purls = targets.iter().flat_map(|t| &t.purls);
+    let named = purls.filter_map(|p| osv_ecosystem(&parse_purl(p)?.0));
+    let mut out = Vec::new();
+    for eco in named.collect::<BTreeSet<_>>() {
+        if !db.has_ecosystem(eco)? {
+            out.push(eco);
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `targets` have a kernel and `db` has no records of its
 /// developers.
 pub fn lacks_kernel_records(db: &Db, targets: &[Target]) -> Result<bool> {
@@ -1602,6 +1726,7 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
                 .as_str()
                 .map_or(Severity::Unknown, Severity::from_name),
             score: e["score"].as_f64(),
+            vector: e["vector"].as_str().map(str::to_string),
             matched,
             version: version.to_string(),
             components: Vec::new(),
@@ -1645,18 +1770,14 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
                 continue;
             };
             ecosystem_matched = true;
-            let name = if eco == "PyPI" {
-                pypi_normalize(&name)
-            } else {
-                name
-            };
+            let name = osv_name(eco, &name);
             let key = format!("{eco}/{name}");
             let mut entries = db.entries(&format!("osv:{key}"))?;
             if eco == "Go" {
                 share_packages(&mut entries, &name);
             }
             for e in &entries {
-                if osv_matches(e, &version) {
+                if osv_matches_in(eco, e, &version) {
                     add(
                         e["id"].as_str().unwrap_or("?").to_string(),
                         e,
@@ -1736,6 +1857,7 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
                     {
                         cleared.insert(Cleared {
                             id: id.to_string(),
+                            name: t.name.clone(),
                             version: release.to_string(),
                             fixed,
                         });
@@ -1825,13 +1947,16 @@ pub struct Statement {
 const STATUSES: &[&str] = &["not_affected", "affected", "fixed", "under_investigation"];
 
 /// Reads the statements of an OpenVEX document (`@context` of
-/// `openvex.dev`), versions 0.0.1 and 0.2.0.
+/// `openvex.dev`), versions 0.0.1 and 0.2.0, or of a CSAF 2.0 document.
 pub fn read_vex(doc: &Value) -> Result<Vec<Statement>> {
+    if doc["document"]["csaf_version"].is_string() {
+        return crate::advisory::read(doc);
+    }
     if !doc["@context"]
         .as_str()
         .is_some_and(|c| c.contains("openvex.dev"))
     {
-        return Err("not an OpenVEX document".into());
+        return Err("neither an OpenVEX nor a CSAF document".into());
     }
     let mut out = Vec::new();
     for (i, s) in doc["statements"]
@@ -1996,6 +2121,7 @@ pub fn report(
         "suppressed": suppressed,
         "fixedInSeries": scan.cleared.iter().map(|c| json!({
             "id": c.id,
+            "name": c.name,
             "version": c.version,
             "fixed": c.fixed,
             "source": KERNEL,
@@ -2045,6 +2171,24 @@ mod tests {
         assert_eq!(compare_versions("1.0.0-beta.2", "1.0.0-beta.10"), Less);
         assert_eq!(compare_versions("3.0.13", "3.0.13"), Equal);
         assert_eq!(compare_versions("2.0.1", "2.0.01"), Equal);
+        // A package manager can have rules of its own.
+        let order = |eco, a, b| compare_versions(&osv_version(eco, a), &osv_version(eco, b));
+        assert_eq!(order("Maven", "31.1-jre", "31.1"), Equal);
+        assert_eq!(order("Maven", "4.1.100.Final", "4.1.100"), Equal);
+        assert_eq!(order("Maven", "9.4.51.v20230217", "9.4.52.v20230823"), Less);
+        assert_eq!(order("Maven", "9.0.0.v20130308", "9.0.7"), Less);
+        assert_eq!(order("Maven", "7.0.0.jre8", "7.0.1"), Less);
+        assert_eq!(order("Packagist", "2.0.0-p5", "2.0.3"), Less);
+        assert_eq!(order("Maven", "0.17.0-incubating", "0.17.0"), Equal);
+        assert_eq!(order("Maven", "2.0-beta9", "2.0"), Less);
+        assert_eq!(order("Maven", "2.0-b9", "2.0"), Less);
+        assert_eq!(order("Maven", "1.0", "1.0.0"), Equal);
+        assert_eq!(order("NuGet", "8.0.0-ci.1", "8.0"), Less);
+        assert_eq!(order("NuGet", "8.0.1+abc", "8.0.1"), Equal);
+        assert_eq!(order("Packagist", "2.4.6-p3", "2.4.6-p5"), Less);
+        assert_eq!(order("Packagist", "v2.4.6-p3", "2.4.6"), Greater);
+        assert_eq!(order("Packagist", "2.4.6-p3", "2.4.7"), Less);
+        assert_eq!(order("Hex", "1.0.0-rc.1", "1.0.0"), Less);
         assert_eq!(release_part("5.2p37"), "5.2");
         assert_eq!(release_part("1.2.3-unstable-2024"), "1.2.3");
         assert_eq!(release_part("unstable"), "");

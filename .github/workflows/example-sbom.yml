@@ -16,6 +16,13 @@ name: example SBOM
 # examples/nixos/flake.lock, so the example can be browsed in the
 # repository. A pull request made with GITHUB_TOKEN starts no checks of
 # its own; close and reopen it to run them.
+#
+# The other jobs check the documents with the tools of others. `other-tools`
+# has grype and sbom-cve-check read the SBOM of examples/tools, whose packages
+# have known vulnerabilities, and fails when one that it expects is missing or
+# when a tool reads fewer components. `kernel` compares the CVEs that
+# sbom-cve-check and cranix dismiss as not compiled. `image` keeps a release of
+# the example system with its disk image and finds it again from the image.
 on:
   schedule:
     - cron: "43 4 * * 1"
@@ -100,6 +107,7 @@ jobs:
           path: out/
           if-no-files-found: error
       - name: pull request when the revision changed
+        if: github.ref_name == github.event.repository.default_branch
         env:
           GH_TOKEN: ${{ github.token }}
           REV: ${{ steps.rev.outputs.rev }}
@@ -133,3 +141,147 @@ jobs:
               echo "::warning::branch $branch is pushed; Actions may not open its pull request"
             fi
           fi
+
+  other-tools:
+    name: SBOM read by other tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: example-sbom
+      - name: build cranix
+        run: nix build ".#packages.x86_64-linux.cranix" --print-build-logs -o cranix
+      - name: sbom-cve-check
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --require-hashes -r tests/sbom-tools/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: grype and syft, of the nixpkgs of examples/nixos
+        run: |
+          nix profile add --inputs-from ./examples/nixos nixpkgs#grype nixpkgs#syft
+          grype version; syft version; sbom-cve-check --version
+      - name: databases
+        env:
+          SBOM_CVE_CHECK_DATABASES_DIR: ${{ runner.temp }}/databases
+        run: |
+          ./cranix/bin/cranix vuln-db update &
+          tests/sbom-tools/databases.sh
+          wait $!
+          grype db update
+      - name: packages of examples/tools
+        run: nix build ./examples/tools --no-link --print-build-logs
+      - name: scan and compare
+        env:
+          CRANIX: ./cranix/bin/cranix
+          SBOM_CVE_CHECK_DATABASES_DIR: ${{ runner.temp }}/databases
+        run: |
+          rc=0
+          tests/sbom-tools/scan.sh ./examples/tools#default out tests/sbom-tools/expected.json || rc=$?
+          cat out/result.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: other-tools
+          path: out/
+
+  documents:
+    name: schemas and validators
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: example-sbom
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: CSAF advisories with the validator of Secvisogram
+        run: .github/dev tests/csaf/run.sh
+      - name: SBOMs with the schemas of CycloneDX and SPDX
+        run: |
+          .github/dev cargo build --locked --bin cranix
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q jsonschema==4.25.1
+          CRANIX=target/debug/cranix "$RUNNER_TEMP/venv/bin/python" tests/sbom-schema.py
+
+  kernel:
+    name: CVEs of a kernel that are not compiled
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: example-sbom
+      - name: build cranix
+        run: nix build ".#packages.x86_64-linux.cranix" --print-build-logs -o cranix
+      - name: sbom-cve-check
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --require-hashes -r tests/sbom-tools/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: databases
+        env:
+          SBOM_CVE_CHECK_DATABASES_DIR: ${{ runner.temp }}/databases
+        run: |
+          ./cranix/bin/cranix vuln-db update --cve-list &
+          tests/sbom-tools/databases.sh
+          wait $!
+      - name: build the kernel, scan and compare
+        env:
+          CRANIX: ./cranix/bin/cranix
+          SBOM_CVE_CHECK_DATABASES_DIR: ${{ runner.temp }}/databases
+        run: |
+          # cranix builds in user namespaces, in a store of its own.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          tests/sbom-tools/kernel.sh "$RUNNER_TEMP/store" out
+          cat out/result.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kernel
+          path: out/
+
+  image:
+    name: release of examples/nixos with its image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: example-sbom
+      - name: build cranix
+        run: nix build ".#packages.x86_64-linux.cranix" --print-build-logs -o cranix
+      - name: keep a release and find it from the image
+        run: |
+          # systemd-repart makes the image in a user namespace.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          ./cranix/bin/cranix vuln-db update
+          rc=0
+          CRANIX=./cranix/bin/cranix tests/sbom-tools/image.sh out || rc=$?
+          cat out/result.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: image-release
+          path: out/

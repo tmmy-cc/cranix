@@ -55,6 +55,12 @@
             each file and its hash. Nothing is kept, and the exit status is 2, while a
             finding that nobody assessed reaches --fail-on, which is any finding by
             default.</p>
+        <p class="Pp">Each --artifact is a file that is shipped, or a package that makes
+            some, such as an image. The statement gives their sizes and digests. A
+            package is refused unless its build needs the released one; of a file, no
+            more than the digests is known. --part adds the runtime closure of a package
+            that is shipped as well and that the other does not refer to, such as a boot
+            loader, to the SBOM and the scan.</p>
         <p class="Pp">The files are evidence. They are no statement of conformity.</p>
         </section>
         <section class="Sh">
@@ -76,6 +82,16 @@
             <i>PATH</i></a></dt>
           <dd>The builds' compiled source files, as a statement of compiled-sources or a
               directory of records.</dd>
+          <dt id="artifact"><a class="permalink" href="#artifact"><b>--artifact</b>
+            <i>INSTALLABLE</i></a></dt>
+          <dd>A file that is shipped, or a package that makes some.</dd>
+          <dt id="part"><a class="permalink" href="#part"><b>--part</b>
+            <i>INSTALLABLE</i></a></dt>
+          <dd>Add a package that is shipped and that the other does not refer to, such
+              as a boot loader.</dd>
+          <dt id="merge"><a class="permalink" href="#merge"><b>--merge</b>
+            <i>PATH</i></a></dt>
+          <dd>Merge the components of another SBOM document.</dd>
           <dt id="source"><a class="permalink" href="#source"><b>--source-archive</b></a></dt>
           <dd>Keep the sources as well.</dd>
           <dt id="sign"><a class="permalink" href="#sign"><b>--sign</b></a></dt>
@@ -84,6 +100,13 @@
           <dd>List what Go and Rust binaries record.</dd>
           <dt id="scan~2"><a class="permalink" href="#scan~2"><b>--scan-sources</b></a></dt>
           <dd>List the dependencies in lock files of the sources.</dd>
+          <dt id="profile"><a class="permalink" href="#profile"><b>--profile</b>
+            <i>bsi</i></a></dt>
+          <dd>The guideline whose fields an SBOM has to have: BSI TR-03183-2.</dd>
+          <dt id="creator"><a class="permalink" href="#creator"><b>--creator</b>
+            <i>VALUE</i></a></dt>
+          <dd>The email address or URL of who makes the SBOM, default the setting
+              sbom-creator.</dd>
           <dt id="db"><a class="permalink" href="#db"><b>--db</b> <i>PATH</i></a></dt>
           <dd>The database directory, default ~/.cache/cranix/vulndb.</dd>
           <dt id="vex"><a class="permalink" href="#vex"><b>--vex</b>

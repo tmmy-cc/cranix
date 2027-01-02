@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::Cli;
 
-const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,Linux] [--nvd-years FIRST-LAST | --no-nvd] [--no-kev] [--no-epss] [--cve-list]
+const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,NuGet,Maven,Packagist,Hex,Linux] [--nvd-years FIRST-LAST | --no-nvd] [--no-kev] [--no-epss] [--cve-list]
        cranix vuln-db import [--db DIR] [--osv FILE|DIR]... [--nvd FEED.json[.gz]]... [--kev FILE.json] [--epss FILE.csv[.gz]] [--cve-list FILE]";
 const SCAN_USAGE: &str = "usage: cranix vuln-scan SBOM [--db DIR] [--vex FILE]... [--fail-on any|low|medium|high|critical|exploited]
                         [--max-db-age DURATION] [--report FILE]
@@ -310,9 +310,11 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
         return Err(DB_USAGE.into());
     };
     let mut db = default_db();
-    let mut ecosystems: Vec<String> = ["PyPI", "crates.io", "npm", "Go", "Linux"]
-        .map(String::from)
-        .to_vec();
+    let mut ecosystems: Vec<String> = cranix_sbom::vuln::OSV_ECOSYSTEMS
+        .iter()
+        .chain(&["Linux"])
+        .map(|e| e.to_string())
+        .collect();
     let this_year = 1970 + now() / 31_556_952;
     let mut years = Some((2002, this_year));
     let mut osv_in = Vec::new();
@@ -481,6 +483,8 @@ pub(crate) struct Outcome {
     /// their aliases.
     pub assessed: BTreeMap<String, Vec<String>>,
     pub suppressed: usize,
+    /// All that was found, also what was assessed or dismissed.
+    pub found: Vec<Finding>,
     pub dismissed: Vec<Dismissed>,
     pub scan: Scan,
 }
@@ -511,11 +515,18 @@ impl Scanner<'_> {
                 "warning: the vulnerability database lacks the records of the kernel developers; run 'cranix vuln-db update'"
             );
         }
+        let lacking = vuln::lacking_ecosystems(self.db, targets)?;
+        if !lacking.is_empty() {
+            eprintln!(
+                "warning: the vulnerability database has no advisories for {}; run 'cranix vuln-db update'",
+                lacking.join(", ")
+            );
+        }
         let mut scan = vuln::scan(self.db, targets, statements)?;
         let found = std::mem::take(&mut scan.findings);
         let known = found.iter().map(|f| (f.id.clone(), f.aliases.clone()));
         let mut assessed: BTreeMap<String, Vec<String>> = known.collect();
-        let (mut findings, suppressed) = vuln::apply_vex(found, statements);
+        let (mut findings, suppressed) = vuln::apply_vex(found.clone(), statements);
         for f in &findings {
             assessed.remove(&f.id);
         }
@@ -531,6 +542,7 @@ impl Scanner<'_> {
             findings,
             assessed,
             suppressed,
+            found,
             dismissed,
             scan,
         })
@@ -655,8 +667,9 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
         .run(&targets, &statements, &evidence)
         .unwrap_or_else(|e| exit(3, &e));
     if let Some(f) = &write_vex {
-        let text =
-            serde_json::to_string_pretty(&affected::vex(&o.dismissed, now())).unwrap() + "\n";
+        let text = serde_json::to_string_pretty(&affected::vex(&o.dismissed, &targets, now()))
+            .unwrap()
+            + "\n";
         std::fs::write(f, text).map_err(|e| format!("writing '{}': {e}", f.display()))?;
     }
     if let Some(f) = &report_file {

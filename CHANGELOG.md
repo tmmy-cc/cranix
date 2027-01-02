@@ -7,6 +7,18 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Added
+
+- `cranix sbom --profile bsi` writes the data fields that the guideline BSI TR-03183-2 requires, among them the executable files and archives of each package with their SHA-512. The property `cranix:incomplete` tells why the dependencies of a component are incomplete. `cranix sbom check` names the fields that an SBOM of any tool lacks, `--write-vex` writes the vulnerabilities that patches fix as OpenVEX, and `cranix cra release` takes the profile too
+- `cranix sbom` lists the modules that a package has from npm, pnpm, Yarn, Bun, NuGet, Maven, Gradle, Composer, Mix and Zig, as it does those of Cargo and Go. `vuln-db update` also downloads the advisories for NuGet, Maven, Packagist and Hex, and `vuln-scan` matches them by the version rules of these ecosystems
+- `cranix sbom --format spdx3` writes SPDX 3.0.1, also with `--profile bsi`, and `cranix sbom check` reads it. With `--sources`, the document lists the source files that the compilers read, which `sbom-cve-check` uses to leave out vulnerabilities in code that was not compiled
+- `cranix sbom --merge` keeps the licences, creators, hashes and inner components of the merged documents. It kept only names, versions and identifiers
+- `cranix cra release --artifact` records the digests of shipped files, such as images, and refuses an image that is not built from the released system. `cra find` names the releases that have a file, and `cra verify --artifact` checks it. `--part` adds packages that the system does not refer to, such as a boot loader, also to `cranix sbom`, and `cra release` takes `--merge`
+- `cranix cra diff` compares two kept releases by scans with the same database: the vulnerabilities that an update fixes, those that are gone for another reason such as an assessment, new ones, and the changed components and patches
+- `cranix cra record` signs when a manufacturer became aware of an exploitation, what was decided and why, what was submitted, and when a fix was available. Each record names the one before, `cra report` takes its times from them, and `cra verify` checks them
+- `cranix cra advisory` writes security advisories for users as CSAF 2.0 documents from the kept releases, as drafts until a person has written the missing texts. `--vex` also reads the CSAF documents of suppliers
+- The OpenVEX documents of `vuln-scan` and `sbom` name the package URL as well, by which other tools find the product. `docs/sbom-tools.md` compares what grype and sbom-cve-check find in SBOMs of cranix
+
 ## [0.5.1] - 2027-01-02
 
 cranix 0.5.1 targets Nix 2.35.6, as 0.5.0 does. It finds and repairs paths

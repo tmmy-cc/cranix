@@ -12,10 +12,43 @@
         system = "x86_64-linux";
         modules = [
           (
-            { pkgs, ... }:
             {
+              config,
+              modulesPath,
+              pkgs,
+              ...
+            }:
+            {
+              imports = [ "${modulesPath}/image/repart.nix" ];
               system.stateVersion = "26.11";
               boot.loader.grub.enable = false;
+              # `config.system.build.image` is a disk with this system: a
+              # unified kernel image, which the firmware starts, and the
+              # root with the store.
+              image.repart = {
+                enable = true;
+                name = "example";
+                partitions = {
+                  esp = {
+                    contents."/EFI/BOOT/BOOTX64.EFI".source =
+                      "${config.system.build.uki}/${config.system.boot.loader.ukiFile}";
+                    repartConfig = {
+                      Type = "esp";
+                      Format = "vfat";
+                      SizeMinBytes = "200M";
+                    };
+                  };
+                  root = {
+                    storePaths = [ config.system.build.toplevel ];
+                    repartConfig = {
+                      Type = "root";
+                      Format = "ext4";
+                      Label = "nixos";
+                      Minimize = "guess";
+                    };
+                  };
+                };
+              };
               fileSystems."/" = {
                 device = "/dev/disk/by-label/nixos";
                 fsType = "ext4";
