@@ -106,7 +106,7 @@ fixed-output builds get the network profile. No gaps were found in the
 profile itself. Build users on macOS (`_nixbld*`) use the same code as on
 Linux. The CI job `macos-installer` (`tests/macos-install.sh`) sets up a
 multi-user install with `cranix-installer` on a fresh macOS machine, as a
-new install, as an upgrade of Nix 2.35.6 and as one of cranix 0.4.0, and checks that the daemon started
+new install, as an upgrade of Nix 2.35.6 and as one of cranix 0.5.0, and checks that the daemon started
 by launchd builds for an untrusted user as a `_nixbld*` user, that the
 output belongs to root and that the store is owned by `root:nixbld` with
 mode 1775.

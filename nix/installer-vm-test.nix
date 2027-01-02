@@ -14,7 +14,7 @@
 let
   inherit (pkgs.stdenv.hostPlatform) system;
   # The bundle of the last release, as its users have it.
-  release = "0.4.0";
+  release = "0.5.0";
   releaseBundle =
     pkgs.runCommand "cranix-${release}-bundle"
       {
@@ -22,8 +22,8 @@ let
           url = "https://github.com/tmmy-cc/cranix/releases/download/v${release}/cranix-${release}-${system}.tar.xz";
           sha256 =
             {
-              x86_64-linux = "906aef82fbe00531a8433b4d889cecb422a85878b8eada7aad98302f1c646927";
-              aarch64-linux = "905a6b5884209eba92fb18a909d75130dcac15178a0e9a82182866c8d8f56542";
+              x86_64-linux = "bbfadeefb8dc9e979178ba798f01cb43f4a30a75a4061bccd15e9a6e5f6793e4";
+              aarch64-linux = "f31cda68bd3d3a006ba33ac62074416fba4bfea9e2d72561ac6fad34fe877a23";
             }
             .${system};
         };
