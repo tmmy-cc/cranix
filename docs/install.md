@@ -284,12 +284,14 @@ fake Nix install and uninstalls in fake roots and compares every file
 with the state before; the flake check `installer` does the same with the
 release bundle; and on Linux `installer-vm` installs from the bundle in a
 NixOS VM without Nix, builds as a user through the daemon and uninstalls.
-On macOS the CI job `macos-installer` runs `tests/macos-install.sh` on a
-GitHub macOS runner: it installs from the bundle, builds through the
-launchd daemon and uninstalls, and in a second run upgrades a Nix install
-made by the installer of 2.35.6 and uninstalls back to it. Both runs
-compare users, groups, APFS volumes, launchd jobs and `/etc` with the
-state before.
+It also upgrades cranix 0.4.0 to this version, goes back to it and forward
+again, and takes a Nix install to 0.4.0, to this version and back to Nix.
+On macOS (aarch64) the CI job `macos-installer` runs
+`tests/macos-install.sh` on a machine of its own per run: it installs from
+the bundle, builds through the launchd daemon and uninstalls, in a second
+run it upgrades a Nix install made by the installer of 2.35.6 and uninstalls
+back to it, and in a third it upgrades cranix 0.4.0. All of them compare
+users, groups, APFS volumes, launchd jobs and `/etc` with the state before.
 The CI job `nix-darwin` (`tests/darwin-switch.sh`) installs from the
 bundle and switches a real nix-darwin configuration with
 `darwin-rebuild`, which runs cranix under the Nix names: two

@@ -39,14 +39,14 @@ bootstrap graph hashes identically.
 
 | Crate          | Lines | Contents |
 |----------------|------:|----------|
-| `cranix-core`   | 1.5k  | Hashes (md5/sha1/sha256/sha512), nix-base32, SRI, store paths and their fingerprints, streaming NAR writer/reader, derivations (ATerm, `hashDerivationModulo`, input-addressed, fixed-output, floating and impure outputs), narinfo and ed25519 signatures |
-| `cranix-store`  | 8.1k  | Local store, path metadata in Nix's SQLite database, build users, `add_text`/`add_path`, reference scanning, closures, GC roots and collection, verification, parallel builder, build sandbox, realisations of content-addressed outputs, binary caches (files, HTTP, S3, GitLab and GitHub registries) and substitution, settings |
-| `cranix-eval`   | 8.7k  | Lexer/parser, scope-resolving compiler, lazy evaluator, ~120 builtins including `fromTOML` and `toXML`, `derivationStrict`, printing, JSON, error rendering with source snippets and traces |
-| `cranix-daemon` | 3.6k  | Nix worker protocol (1.38 and its 2.35.6 features) and serve protocol (2.7): `cranix daemon`, `cranix store serve`, clients for `unix://`, `ssh-ng://` and `ssh://` stores, remote builders |
-| `cranix-fetchers` | 2.7k | Fetchers for files, tarballs, paths, Git and GitHub/GitLab/SourceHut, the fetcher cache, flake registries |
-| `cranix-sbom`   | 2.4k  | CycloneDX and SPDX SBOMs of closures and lock files, Go and Rust binary metadata, SLSA provenance statements and DSSE signatures, release source bundles |
-| `cranix`        | 9.7k  | CLI, flake commands and installables, the `nix`, `nix-*` names of the binary, shell completion, manual pages |
-| `cranix-installer` | 1.3k | `install`, `upgrade` from Nix or Lix and `uninstall` on Linux (systemd) and macOS (APFS volume, launchd), with a receipt of every change |
+| `cranix-core`   | 3.7k  | Hashes (md5/sha1/sha256/sha512), nix-base32, SRI, store paths and their fingerprints, streaming NAR writer/reader, derivations (ATerm, `hashDerivationModulo`, input-addressed, fixed-output, floating and impure outputs), narinfo and ed25519 signatures |
+| `cranix-store`  | 30.7k | Local store, path metadata in Nix's SQLite database, build users, `add_text`/`add_path`, reference scanning, closures, GC roots and collection, verification, parallel builder, build sandbox, realisations of content-addressed outputs, binary caches (files, HTTP, S3, GitLab and GitHub registries) and substitution, settings |
+| `cranix-eval`   | 19.7k | Lexer/parser, scope-resolving compiler, lazy evaluator, ~120 builtins including `fromTOML` and `toXML`, `derivationStrict`, printing, JSON, error rendering with source snippets and traces |
+| `cranix-daemon` | 6.2k  | Nix worker protocol (1.38 and its 2.35.6 features) and serve protocol (2.7): `cranix daemon`, `cranix store serve`, clients for `unix://`, `ssh-ng://` and `ssh://` stores, remote builders |
+| `cranix-fetchers` | 5.3k | Fetchers for files, tarballs, paths, Git and GitHub/GitLab/SourceHut, the fetcher cache, flake registries |
+| `cranix-sbom`   | 7.7k  | CycloneDX and SPDX SBOMs of closures and lock files, Go and Rust binary metadata, SLSA provenance statements and DSSE signatures, release source bundles, vulnerability scans, compiled source files, releases kept for the EU CRA |
+| `cranix`        | 36.6k | CLI, flake commands and installables, the `nix`, `nix-*` names of the binary, shell completion, manual pages |
+| `cranix-installer` | 2.2k | `install`, `upgrade` from Nix, Lix or an older cranix and `uninstall` on Linux (systemd) and macOS (APFS volume, launchd), with a receipt of every change |
 
 `flake.nix` and `nix/` package cranix for Nix: `nix/package.nix` (a
 nixpkgs-style `callPackage` function, with the `nix-*` command names as
@@ -69,7 +69,7 @@ like work the same way.
 
 cranix installs in place of Nix, as Lix does. `cranix-installer install`
 sets it up on a machine without Nix, `upgrade` switches a Nix or Lix
-install to it while keeping the store, its database, profiles and GC
+install, or an older cranix, to it while keeping the store, its database, profiles and GC
 roots, and `uninstall` reverts exactly what either changed. Each takes
 `--dry-run`. With cranix installed, `nix`, `nix-build`, `nix-env`,
 `nix-store`, `nix-shell`, `nix-channel` and the other names run cranix,
@@ -83,7 +83,7 @@ cranix is compatible with **Nix 2.35.6**: the language, store paths and
 derivations, the worker protocol with the features of that release, the
 store database, `nix.conf` and the command line. `nix --version` reports
 that Nix release, and `cranix --version` cranix's own, for example
-`cranix 0.4.0 (compatible with Nix 2.35.6)`. Newer Nix features are
+`cranix 0.5.0 (compatible with Nix 2.35.6)`. Newer Nix features are
 taken over only when cranix moves to a newer Nix release, which is a
 minor release of cranix and is named in [CHANGELOG.md](CHANGELOG.md).
 
@@ -96,8 +96,10 @@ minor release of cranix and is named in [CHANGELOG.md](CHANGELOG.md).
   are no maintenance branches, so fixes, security fixes included, come in
   the next release.
 - **Systems:** x86_64 and aarch64 Linux with systemd, aarch64 and x86_64
-  macOS, and NixOS and nix-darwin through the modules in `nix/`. Each is
-  built and tested in CI.
+  macOS, and NixOS and nix-darwin through the modules in `nix/`. They are
+  built and tested in CI, except for x86_64 macOS: it is built on such a
+  machine for each release, and CI compares its derivations with those of
+  Nix, while the daemon and the installer are not tested there.
 - **Compatibility bugs:** any difference from Nix 2.35.6's observable
   behaviour is a bug unless [docs/comparison.md](docs/comparison.md)
   lists it as intended.
@@ -198,7 +200,8 @@ attributes, `impureEnvVars` for fixed-output derivations). Outputs are
 scanned for references against the input closure with a windowed scanner,
 fixed-output hashes are verified, logs are kept per derivation and the tail
 is shown on failure. `builtin:fetchurl` is implemented with `curl`.
-Each builder runs in its own process group, which is killed when it exits,
+Each builder runs in a session of its own, without the terminal of the
+caller, and its process group is killed when it exits,
 fails or exceeds `timeout` or `max-silent-time`.
 
 **Sandbox.** The `sandbox` setting (`true`, `false` or `relaxed`; enabled by
@@ -217,8 +220,9 @@ Nix's, honouring `__impureHostDeps` (within `allowed-impure-host-deps`),
 `__sandboxProfile` and `__darwinAllowLocalNetworking`. Fixed-output
 and impure derivations keep network access. In relaxed mode `__noChroot`,
 fixed-output and impure derivations build unconfined. Where the kernel does not allow
-user namespaces, `sandbox-fallback` (default `true`) builds unsandboxed with
-a warning.
+user namespaces, builds of root with build users are sandboxed without one.
+Other builds run unsandboxed there with a warning (`sandbox-fallback`, default
+`true`), except in a store below another root, where they fail.
 
 **Substitution.** Before building, `realise` asks the configured binary
 caches (default `https://cache.nixos.org`) for the missing outputs of each
@@ -1355,7 +1359,10 @@ Nix that exercise Nix itself with cranix as `nix.package`
 not flake checks): the daemon
 behind a firewall, the store database, `nix-copy-closure`, nix-serve,
 harmonia, `file://` binary caches (zstd and xz), remote builders over
-`ssh-ng://` and `nixos-rebuild switch` to a store path.
+`ssh-ng://`, `nixos-rebuild switch` to a store path, and an installation of
+NixOS with cranix alone, without network: cranix builds the system and one
+package from source on top of what the installer's store has, installs it,
+switches, reboots, rolls back and collects garbage.
 `.github/workflows/nixos-tests.yml` runs the slower ones nightly: the
 unprivileged daemon, `nix upgrade-nix` from Nix to cranix, nix-serve over
 ssh, `nixos-rebuild` with specialisations and deploying to a
