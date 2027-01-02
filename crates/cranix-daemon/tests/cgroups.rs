@@ -92,7 +92,12 @@ fn write_drv(store: &Store, name: &str, script: &str) -> StorePath {
 fn daemon(root: &Path, timeout: u64) -> Arc<Daemon> {
     let store = Store::open_at(&root.join("s")).unwrap();
     let mut build = BuildOptions::default();
-    for (k, v) in [("sandbox", "false"), ("use-cgroups", "true")] {
+    // The builders write next to the store, as the user of the test.
+    for (k, v) in [
+        ("sandbox", "false"),
+        ("use-cgroups", "true"),
+        ("build-users-group", ""),
+    ] {
         assert!(build.set(k, v).unwrap());
     }
     build.cgroups_feature = true;
