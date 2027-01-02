@@ -157,6 +157,12 @@ jobs:
       - name: builds as root
         if: matrix.system != 'aarch64-darwin'
         run: sudo tests/root-builds.sh "$CRANIX"
+      - name: leftover processes of builds, in cgroups
+        if: matrix.system != 'aarch64-darwin'
+        run: |
+          t=$(.github/dev cargo test --workspace --locked --test cgroups --no-run --message-format json |
+            jq -r 'select(.target.name? == "cgroups") | .executable // empty')
+          sudo env PATH="$PATH" tests/cgroups.sh "$t"
       - name: killed clients and daemons, collections during builds
         timeout-minutes: 20
         run: |

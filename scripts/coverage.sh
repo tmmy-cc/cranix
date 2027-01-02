@@ -60,9 +60,9 @@ if [ "$(uname)" = Linux ] && sudo -n true 2> /dev/null; then
   suite cargo test --release --locked -p cranix-store --lib
   sudo sysctl -w $userns=1 || true
   suite sudo env PATH="$PATH" LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE" tests/root-builds.sh "$CRANIX"
-  for t in target/release/deps/cgroups-*[0-9a-f]; do
-    suite sudo systemd-run --quiet --scope -p Delegate=yes env PATH="$PATH" \
-      LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE" CRANIX_TEST_CGROUPS=1 "$t"
+  for t in target/release/deps/cgroups-*; do
+    case ${t##*/} in *.*) continue ;; esac
+    suite sudo env PATH="$PATH" LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE" tests/cgroups.sh "$t"
   done
   sudo chown -R "$(id -u)" target
 fi
