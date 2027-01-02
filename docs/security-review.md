@@ -116,7 +116,7 @@ mode 1775.
 | Code | What was checked | Result |
 |---|---|---|
 | Signatures | `narinfo` and daemon paths are signed over path, NAR hash, size and references; keys are compared by name and key | as in Nix |
-| Content addresses | a path with one needs no signature, so its contents have to match it | checked when a client or a file adds the path; for downloads and repairs since 0.5.0 |
+| Content addresses | a path with one needs no signature, so its contents have to match it | checked when a client or a file adds the path; for downloads and repairs since 0.5.0, and when `store verify` and `nix-store --verify --check-contents` look at it, since 0.5.1 |
 | Downloads | URLs, headers and tokens reach curl without a shell, and names cannot become options | as in Nix |
 | NAR unpacking | names with `/`, `.` or `..`, unsorted or repeated names, files made through links, sizes | refused; directories nested more than 512 deep are refused in listings |
 | tar unpacking | members outside of the archive or below links, hard links, sizes and records of headers | refused; headers are limited to 1 MiB |

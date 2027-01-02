@@ -7,6 +7,15 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Security
+
+- `store verify`, `nix-store --verify --check-contents` and `nix-store --verify-path` compare the contents of content-addressed paths with their address. A path whose contents a cache replaced under 0.4.0 or earlier passed as intact after an upgrade. `cranix store verify --all --no-trust` finds such paths, and `cranix store repair PATH` replaces them
+
+### Fixed
+
+- A repair fails when the path is still damaged after the build of its deriver. It reported success
+- Git hashes of files whose names differ only in case are right on macOS
+
 ## [0.5.0] - 2027-01-02
 
 cranix 0.5.0 targets Nix 2.35.6, as 0.4.0 does. It fixes security problems
