@@ -413,8 +413,8 @@ const VENDORED: [(&str, &str); 17] = [
     ("zigDeps", ""),
     ("bunDeps", "npm"),
     ("nugetDeps", ""),
-    // `buildDotnetModule` drops `nugetDeps`, and sets this always.
-    ("dotnetProjectFiles", ""),
+    // `buildDotnetModule` drops `nugetDeps`, and sets this to `Release`.
+    ("dotnetBuildType", ""),
 ];
 
 /// The ecosystems of which `drv` has vendored dependencies.
