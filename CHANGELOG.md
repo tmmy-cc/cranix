@@ -9,7 +9,7 @@ names the Nix release it is compatible with.
 
 ### Added
 
-- `cranix sbom --profile bsi` writes the data fields that the guideline BSI TR-03183-2 requires, among them the executable files and archives of each package with their SHA-512. `cranix sbom check` names the fields that an SBOM of any tool lacks, `--write-vex` writes the vulnerabilities that patches fix as OpenVEX, and `cranix cra release` takes the profile too
+- `cranix sbom --profile bsi` writes the data fields that the guideline BSI TR-03183-2 requires, among them the executable files and archives of each package with their SHA-512. The property `cranix:incomplete` tells why the dependencies of a component are incomplete. `cranix sbom check` names the fields that an SBOM of any tool lacks, `--write-vex` writes the vulnerabilities that patches fix as OpenVEX, and `cranix cra release` takes the profile too
 - `cranix sbom --format spdx3` writes SPDX 3.0.1, also with `--profile bsi`, and `cranix sbom check` reads it. With `--sources`, the document lists the source files that the compilers read, which `sbom-cve-check` uses to leave out vulnerabilities in code that was not compiled
 - `cranix sbom --merge` keeps the licences, creators, hashes and inner components of the merged documents. It kept only names, versions and identifiers
 - `cranix cra release --artifact` records the digests of shipped files, such as images, and refuses an image that is not built from the released system. `cra find` names the releases that have a file, and `cra verify --artifact` checks it. `--part` adds packages that the system does not refer to, such as a boot loader, also to `cranix sbom`, and `cra release` takes `--merge`

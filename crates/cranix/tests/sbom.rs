@@ -385,6 +385,18 @@ in [ node rust go helper ]
             .unwrap_or_default()
     };
     assert!(of("incomplete").contains("-node-2.0.drv"), "{doc:#}");
+    let reasons = |c: &serde_json::Value| -> Vec<String> {
+        let all = c["properties"].as_array().into_iter().flatten();
+        all.filter(|p| p["name"] == "cranix:incomplete")
+            .map(|p| p["value"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut all = doc["components"].as_array().unwrap().iter();
+    let node = all.find(|c| c["name"] == "@scope/node").unwrap();
+    assert_eq!(
+        reasons(node),
+        ["the dependencies in npmDeps are not listed"]
+    );
     assert!(of("complete").contains("-rust-3.0.drv"), "{doc:#}");
 
     // A package without a version is no component, so that the product has
@@ -398,6 +410,12 @@ in [ node rust go helper ]
         let root = &doc["compositions"][0];
         assert_eq!(root["aggregate"], aggregate, "{doc:#}");
         assert_eq!(root["dependencies"][0], "root");
+        let why = reasons(&doc["metadata"]["component"]);
+        assert_eq!(why.len(), usize::from(aggregate == "incomplete"));
+        let named = |w: &String| {
+            w.starts_with("the dependencies in npmDeps of ") && w.ends_with("-app are not listed")
+        };
+        assert!(why.iter().all(named), "{why:?}");
     }
 }
 

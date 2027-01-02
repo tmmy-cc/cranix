@@ -65,6 +65,10 @@ pub(crate) const PARTIAL: &str = "cranix:partial-patch";
 /// that they fix.
 pub(crate) const CVES_LEFT_OUT: &str = "cranix:patch-cves-left-out";
 
+/// The property that tells why the dependencies of a component are
+/// incomplete, once for each reason.
+pub(crate) const INCOMPLETE: &str = "cranix:incomplete";
+
 /// The property with the place and the name of a downloaded patch.
 pub(crate) const PATCH_NAME: &str = "cranix:patch-name";
 

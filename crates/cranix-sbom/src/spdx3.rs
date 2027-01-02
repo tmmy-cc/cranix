@@ -170,6 +170,7 @@ fn comment(c: &Value) -> Value {
             "cranix:unlisted-binary" => {
                 lines.push(format!("binary without a list of its linked code: {v}"))
             }
+            crate::cyclonedx::INCOMPLETE => lines.push(format!("incomplete: {v}")),
             "cranix:found-in" => lines.push(format!("found in: {v}")),
             _ => {}
         }

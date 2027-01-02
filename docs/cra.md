@@ -98,10 +98,12 @@ the required fields that are still missing. These cannot always be filled:
 
 Files count as executable or as archives by their first bytes, mode and ending.
 A package with vendored dependencies of which no module is listed, such as those
-of npm, Maven, Composer or NuGet, counts as `incomplete`. Libraries that were copied
-into the source of a package are not found, so `complete` means that no other
-dependency is known. The document is much larger
-than without the profile: 10 MB instead of 160 kB for Git with 5,680 files.
+of npm, Maven, Composer or NuGet, counts as `incomplete`. The property
+`cranix:incomplete` of a component gives each reason; in SPDX 3 the comment of the
+package has them. A NixOS system is often incomplete because its security
+wrappers have a C library linked in. Libraries that were copied into the source of
+a package are not found, so `complete` means that no other dependency is known.
+The document is much larger than without the profile: 10 MB instead of 160 kB for Git with 5,680 files.
 
 ## Watching the releases
 

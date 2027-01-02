@@ -110,9 +110,8 @@ pub struct Sbom {
     /// The store paths of the closure that belong to no component, such as
     /// generated scripts and configuration files.
     pub loose: Vec<String>,
-    /// Whether a path of `loose` has modules or crates, which no component
-    /// lists then.
-    pub loose_modules: bool,
+    /// Why paths of `loose` may have dependencies that no component lists.
+    pub loose_gaps: BTreeSet<String>,
     /// Paths with a version in their name whose derivation the store does
     /// not have, so that they are no components.
     pub unresolved: Vec<String>,
@@ -417,20 +416,36 @@ const VENDORED: [(&str, &str); 17] = [
     ("dotnetBuildType", ""),
 ];
 
-/// The ecosystems of which `drv` has vendored dependencies.
-fn vendored(drv: &Derivation) -> impl Iterator<Item = &'static str> {
-    let has = |(attr, _): &&(&str, &str)| !patches::attr(drv, attr).is_empty();
-    VENDORED.iter().filter(has).map(|(_, e)| *e)
+/// The attributes with which `drv` has vendored dependencies of ecosystems
+/// other than those of the modules in `listed`.
+fn vendored(drv: &Derivation, listed: &[Embedded]) -> Vec<&'static str> {
+    let lacks = |(attr, of): &&(&str, &str)| {
+        !listed.iter().any(|e| e.ecosystem == *of) && !patches::attr(drv, attr).is_empty()
+    };
+    let name = |(attr, _): &(&'static str, &str)| match *attr {
+        // It only tells that there are some.
+        "dotnetBuildType" => "nugetDeps",
+        a => a,
+    };
+    let of: BTreeSet<_> = VENDORED.iter().filter(lacks).map(name).collect();
+    of.into_iter().collect()
 }
 
-/// Whether the derivation of `c` has vendored dependencies of an ecosystem
-/// of which `c` lists no module.
-pub(crate) fn lacks_modules(store: &Store, c: &Component) -> bool {
+/// Why `c` may have dependencies that it does not list.
+pub(crate) fn gaps(store: &Store, c: &Component) -> Vec<String> {
+    let mut out = Vec::new();
+    if !c.unlisted.is_empty() {
+        out.push(format!(
+            "binaries that do not list the code linked into them (see cranix:unlisted-binary): {}",
+            c.unlisted.len()
+        ));
+    }
     let drv = store.dir.parse(&c.key).ok();
-    let Some(drv) = drv.and_then(|d| store.read_derivation(&d).ok()) else {
-        return false;
-    };
-    vendored(&drv).any(|of| !c.embedded.iter().any(|e| e.ecosystem == of))
+    if let Some(drv) = drv.and_then(|d| store.read_derivation(&d).ok()) {
+        let of = vendored(&drv, &c.embedded).into_iter();
+        out.extend(of.map(|a| format!("the dependencies in {a} are not listed")));
+    }
+    out
 }
 
 /// `crate-<name>-<version>.tar.gz`, the downloads `importCargoLock` makes.
@@ -746,7 +761,7 @@ pub fn collect(
     let mut comps: BTreeMap<String, Component> = BTreeMap::new();
     let mut drv_cache: HashMap<StorePath, Option<Derivation>> = HashMap::new();
     let mut unresolved = Vec::new();
-    let mut loose_modules = false;
+    let mut loose_gaps = BTreeSet::new();
     for p in refs.keys() {
         let Some(d) = deriver(store, p, &by_output) else {
             continue;
@@ -766,7 +781,11 @@ pub fn collect(
             continue;
         };
         let (name, Some(version)) = name_version(&drv) else {
-            loose_modules |= vendored(&drv).next().is_some();
+            let of = vendored(&drv, &[]).into_iter();
+            loose_gaps.extend(of.map(|a| {
+                let p = store.dir.print(p);
+                format!("the dependencies in {a} of {p} are not listed")
+            }));
             continue;
         };
         let key = store.dir.print(&d);
@@ -893,9 +912,20 @@ pub fn collect(
         .collect::<Vec<_>>();
     if opts.scan_binaries {
         for p in &loose {
-            walk_files(&store.resolve(p), &mut |f| {
-                let found = binaries::inspect(f);
-                loose_modules |= found.is_some_and(|i| i.unlisted || !i.embedded.is_empty());
+            let real = store.resolve(p);
+            walk_files(&real, &mut |f| {
+                let why = match binaries::inspect(f) {
+                    Some(i) if i.unlisted => "does not list the code linked into it",
+                    Some(i) if !i.embedded.is_empty() => "has modules that are not listed",
+                    _ => return,
+                };
+                let below = f.strip_prefix(&real).unwrap_or(Path::new(""));
+                let sep = if below.as_os_str().is_empty() {
+                    ""
+                } else {
+                    "/"
+                };
+                loose_gaps.insert(format!("{p}{sep}{} {why}", below.display()));
             });
         }
     }
@@ -905,7 +935,7 @@ pub fn collect(
         deps,
         merged: Vec::new(),
         loose,
-        loose_modules,
+        loose_gaps,
         unresolved,
     })
 }
@@ -1050,7 +1080,7 @@ pub fn collect_build_time(
         deps,
         merged: Vec::new(),
         loose: Vec::new(),
-        loose_modules: false,
+        loose_gaps: BTreeSet::new(),
         unresolved: Vec::new(),
     })
 }

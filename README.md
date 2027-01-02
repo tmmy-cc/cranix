@@ -454,7 +454,8 @@ store, the references come from a scan for the hashes of the build graph.
   guideline [BSI TR-03183-2](https://www.bsi.bund.de/dok/TR-03183-en), version
   2.1.0, requires. Each package contains its executable files and archives with
   their SHA-512. Creators are homepages or project pages, licences are SPDX
-  expressions, and `compositions` says whether the dependencies are complete.
+  expressions, `compositions` says whether the dependencies are complete, and
+  the property `cranix:incomplete` why they are not.
   `--creator EMAIL|URL`, or the setting `sbom-creator`, names who makes the
   SBOM. The timestamp is `SOURCE_DATE_EPOCH`, else the current time. The CVEs
   that patches fix are left out, and `--write-vex FILE` writes them as OpenVEX;

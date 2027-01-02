@@ -15,7 +15,7 @@ use cranix_core::hash::{HashAlgo, HashSink};
 use cranix_store::Store;
 use serde_json::{Map, Value, json};
 
-use crate::cyclonedx::{CVES_LEFT_OUT, FIXES_NONE, PATCH_NAME, patch_url, property};
+use crate::cyclonedx::{CVES_LEFT_OUT, FIXES_NONE, INCOMPLETE, PATCH_NAME, patch_url, property};
 use crate::patches::{Patch, cves};
 use crate::spdx::rfc3339;
 use crate::{Component, License, Result, Sbom, binaries, content_uuid, walk_files};
@@ -496,10 +496,20 @@ pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result
             fill_merged(v);
             return;
         };
-        let listed = c.unlisted.is_empty() && !crate::lacks_modules(store, c);
-        match listed && (!root || sbom.unresolved.is_empty() && !sbom.loose_modules) {
+        let mut gaps = crate::gaps(store, c);
+        if root {
+            gaps.extend(sbom.loose_gaps.iter().cloned());
+            let of = sbom.unresolved.iter();
+            gaps.extend(of.map(|p| format!("the store has no derivation of {p}")));
+        }
+        match gaps.is_empty() {
             true => complete.push(key.clone()),
             false => incomplete.push(key.clone()),
+        }
+        if !gaps.is_empty() {
+            let props = m.entry("properties").or_insert_with(|| json!([]));
+            let props = props.as_array_mut().unwrap();
+            props.extend(gaps.iter().map(|g| prop(INCOMPLETE, g)));
         }
         if let Some(by) = creator(c, root, own) {
             m.insert("manufacturer".into(), by.json());
