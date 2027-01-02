@@ -65,11 +65,11 @@ pub(crate) const PARTIAL: &str = "cranix:partial-patch";
 /// that they fix.
 pub(crate) const CVES_LEFT_OUT: &str = "cranix:patch-cves-left-out";
 
-/// The property with the address and the name of a downloaded patch.
+/// The property with the place and the name of a downloaded patch.
 pub(crate) const PATCH_NAME: &str = "cranix:patch-name";
 
-/// The property with the address of a patch that fixes none of the CVEs in
-/// its name, where [`CVES_LEFT_OUT`] is set.
+/// The property with the place of a patch whose name does not tell the CVEs
+/// that it fixes, where [`CVES_LEFT_OUT`] is set.
 pub(crate) const FIXES_NONE: &str = "cranix:patch-fixes-none";
 
 /// Where a patch is from. One of nixpkgs itself has no address but its file
@@ -104,13 +104,13 @@ fn patch(p: &Patch) -> Value {
 /// The patches in the `pedigree` of a component. Where their CVEs were left
 /// out, the names of the patches have them.
 pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
-    let addresses = |property: &str| -> Vec<&str> {
+    let values = |property: &str| -> Vec<&str> {
         let all = c["properties"].as_array().into_iter().flatten();
         all.filter(|p| p["name"] == property)
             .filter_map(|p| p["value"].as_str())
             .collect()
     };
-    let (partial, fixes_none) = (addresses(PARTIAL), addresses(FIXES_NONE));
+    let (partial, fixes_none) = (values(PARTIAL), values(FIXES_NONE));
     let left_out = property(c, CVES_LEFT_OUT).is_some();
     let names: BTreeMap<&str, &str> = c["properties"]
         .as_array()
@@ -123,15 +123,17 @@ pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|p| {
+        .enumerate()
+        .map(|(i, p)| {
+            let i = i.to_string();
             let at = p["diff"]["url"].as_str().unwrap_or("").to_string();
-            let name = match names.get(at.as_str()) {
+            let name = match names.get(i.as_str()) {
                 Some(n) => n.to_string(),
                 None => at.rsplit('/').next().unwrap_or("").to_string(),
             };
             if left_out {
                 return Patch {
-                    cves: match fixes_none.contains(&at.as_str()) {
+                    cves: match fixes_none.contains(&i.as_str()) {
                         true => Vec::new(),
                         false => crate::patches::cves(&format!("{name} {at}")),
                     },

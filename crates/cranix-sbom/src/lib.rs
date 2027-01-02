@@ -110,6 +110,9 @@ pub struct Sbom {
     /// The store paths of the closure that belong to no component, such as
     /// generated scripts and configuration files.
     pub loose: Vec<String>,
+    /// Whether a path of `loose` has modules or crates, which no component
+    /// lists then.
+    pub loose_modules: bool,
     /// Paths with a version in their name whose derivation the store does
     /// not have, so that they are no components.
     pub unresolved: Vec<String>,
@@ -393,7 +396,7 @@ pub fn missing_vendor_drvs(store: &Store, sbom: &Sbom) -> Vec<(StorePath, String
 
 /// The attributes with the vendored dependencies of a package, and the
 /// ecosystem of the modules in them. Those of `""` are never listed.
-const VENDORED: [(&str, &str); 13] = [
+const VENDORED: [(&str, &str); 17] = [
     ("cargoDeps", "cargo"),
     ("goModules", "golang"),
     ("npmDeps", "npm"),
@@ -407,7 +410,18 @@ const VENDORED: [(&str, &str); 13] = [
     ("composerVendor", ""),
     ("composerRepository", ""),
     ("mixFodDeps", ""),
+    ("zigDeps", ""),
+    ("bunDeps", "npm"),
+    ("nugetDeps", ""),
+    // `buildDotnetModule` drops `nugetDeps`, and sets this always.
+    ("dotnetProjectFiles", ""),
 ];
+
+/// The ecosystems of which `drv` has vendored dependencies.
+fn vendored(drv: &Derivation) -> impl Iterator<Item = &'static str> {
+    let has = |(attr, _): &&(&str, &str)| !patches::attr(drv, attr).is_empty();
+    VENDORED.iter().filter(has).map(|(_, e)| *e)
+}
 
 /// Whether the derivation of `c` has vendored dependencies of an ecosystem
 /// of which `c` lists no module.
@@ -416,10 +430,7 @@ pub(crate) fn lacks_modules(store: &Store, c: &Component) -> bool {
     let Some(drv) = drv.and_then(|d| store.read_derivation(&d).ok()) else {
         return false;
     };
-    VENDORED.iter().any(|(attr, ecosystem)| {
-        !patches::attr(&drv, attr).is_empty()
-            && !c.embedded.iter().any(|e| e.ecosystem == *ecosystem)
-    })
+    vendored(&drv).any(|of| !c.embedded.iter().any(|e| e.ecosystem == of))
 }
 
 /// `crate-<name>-<version>.tar.gz`, the downloads `importCargoLock` makes.
@@ -735,6 +746,7 @@ pub fn collect(
     let mut comps: BTreeMap<String, Component> = BTreeMap::new();
     let mut drv_cache: HashMap<StorePath, Option<Derivation>> = HashMap::new();
     let mut unresolved = Vec::new();
+    let mut loose_modules = false;
     for p in refs.keys() {
         let Some(d) = deriver(store, p, &by_output) else {
             continue;
@@ -754,6 +766,7 @@ pub fn collect(
             continue;
         };
         let (name, Some(version)) = name_version(&drv) else {
+            loose_modules |= vendored(&drv).next().is_some();
             continue;
         };
         let key = store.dir.print(&d);
@@ -877,13 +890,22 @@ pub fn collect(
         .keys()
         .filter(|p| !drv_of.contains_key(*p))
         .map(|p| store.dir.print(p))
-        .collect();
+        .collect::<Vec<_>>();
+    if opts.scan_binaries {
+        for p in &loose {
+            walk_files(&store.resolve(p), &mut |f| {
+                let found = binaries::inspect(f);
+                loose_modules |= found.is_some_and(|i| i.unlisted || !i.embedded.is_empty());
+            });
+        }
+    }
     Ok(Sbom {
         root,
         components: comps,
         deps,
         merged: Vec::new(),
         loose,
+        loose_modules,
         unresolved,
     })
 }
@@ -1028,6 +1050,7 @@ pub fn collect_build_time(
         deps,
         merged: Vec::new(),
         loose: Vec::new(),
+        loose_modules: false,
         unresolved: Vec::new(),
     })
 }

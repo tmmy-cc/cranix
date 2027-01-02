@@ -288,11 +288,18 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     if creator.is_some() {
         let lost = bsi::lost_cves(&sbom);
-        if !lost.is_empty() {
-            let lost = lost.into_iter().collect::<Vec<_>>().join(", ");
-            cranix_fetchers::warn(format!(
-                "the profile leaves out that patches of merged documents fix {lost}, which scans will report; --write-vex has them"
-            ));
+        for (partial, hint) in [
+            (false, "--write-vex has them"),
+            (true, "the patches are partial, so assess them"),
+        ] {
+            let of = lost.iter().filter(|(_, p)| **p == partial);
+            let of: Vec<&str> = of.map(|(c, _)| c.as_str()).collect();
+            if !of.is_empty() {
+                cranix_fetchers::warn(format!(
+                    "the profile leaves out that patches of merged documents fix {}, which scans will report; {hint}",
+                    of.join(", ")
+                ));
+            }
         }
     }
     match creator {

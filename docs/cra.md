@@ -93,11 +93,12 @@ the required fields that are still missing. These cannot always be filled:
 * **Merged documents** (`--merge` of `cranix sbom`) give what they have. A
   component without a creator gets its website as one, and the completeness of
   its dependencies is `unknown`. Fixed CVEs that are not in the name of their
-  patch are lost, with a warning; `--write-vex` of `cranix sbom` has them.
+  patch are lost, with a warning. `--write-vex` of `cranix sbom` has them, apart
+  from those of partial patches, which a person has to assess.
 
 Files count as executable or as archives by their first bytes, mode and ending.
 A package with vendored dependencies of which no module is listed, such as those
-of npm, Maven or Composer, counts as `incomplete`. Libraries that were copied
+of npm, Maven, Composer or NuGet, counts as `incomplete`. Libraries that were copied
 into the source of a package are not found, so `complete` means that no other
 dependency is known. The document is much larger
 than without the profile: 10 MB instead of 160 kB for Git with 5,680 files.

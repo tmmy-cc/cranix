@@ -386,6 +386,19 @@ in [ node rust go helper ]
     };
     assert!(of("incomplete").contains("-node-2.0.drv"), "{doc:#}");
     assert!(of("complete").contains("-rust-3.0.drv"), "{doc:#}");
+
+    // A package without a version is no component, so that the product has
+    // its modules.
+    for (vendored, aggregate) in [("npmDeps", "incomplete"), ("other", "complete")] {
+        let app = format!(
+            r#"derivation {{ name = "app"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo app > $out" ]; {vendored} = "x"; }}"#
+        );
+        fs::write(env.root.join("app.nix"), app).unwrap();
+        let doc = env.sbom(&["--profile", "bsi", "--creator", "sbom@example.org"]);
+        let root = &doc["compositions"][0];
+        assert_eq!(root["aggregate"], aggregate, "{doc:#}");
+        assert_eq!(root["dependencies"][0], "root");
+    }
 }
 
 /// A package that only arranges the outputs of another of its name anew
