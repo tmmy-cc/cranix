@@ -7,7 +7,7 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
-## [0.5.0] - 2027-01-01
+## [0.5.0] - 2027-01-02
 
 cranix 0.5.0 targets Nix 2.35.6, as 0.4.0 does. It fixes security problems
 of all earlier releases, so an upgrade is advised.
