@@ -432,10 +432,14 @@ store, the references come from a scan for the hashes of the build graph.
   the kernel and `hardware.firmware`.
 * Linked code, by default from the derivations: crate downloads
   (`crate-NAME-VERSION.tar.gz`), the `Cargo.lock` of the vendored
-  `cargoDeps` (a tarball or directory) and the `modules.txt` of
-  `goModules`, which are fetched when missing (`--no-fetch-deps` keeps to
-  what is in the store). They are listed below the package as nested
-  components with `cranix:found-in`.
+  `cargoDeps` (a tarball or directory), the `modules.txt` of `goModules`, and
+  the downloads of npm, pnpm, Yarn, Bun, NuGet, Maven, Gradle, Composer, Mix
+  and Zig. They are fetched when missing (`--no-fetch-deps` keeps to
+  what is in the store), and listed below the package as nested
+  components with `cranix:found-in`. Packages that a lock file of npm or
+  Composer marks as only for development are left out. The other package
+  managers do not mark them, so that their lists also have tools of the build,
+  such as the plugins of Maven.
 * `--scan-binaries` also reads ELF and Mach-O files: the module list of Go
   binaries and the crate list `cargo auditable` writes into `.dep-v0`, and
   names executables with statically linked code and no such list
@@ -480,7 +484,7 @@ SBOM from `cranix sbom` against a local database of OSV advisories and NVD
 CVEs and fails while a finding that nobody assessed remains:
 
 ```sh
-cranix vuln-db update                      # OSV (PyPI, crates.io, npm, Go, Linux) the NVD feeds, KEV and EPSS
+cranix vuln-db update                      # OSV (PyPI, crates.io, npm, Go, NuGet, Maven, Packagist, Hex, Linux), the NVD feeds, KEV and EPSS
 cranix sbom .#app -o app.cdx.json
 cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --max-db-age 7d --report findings.json
 ```
@@ -557,7 +561,8 @@ Expat, Node.js and Python in the NVD. Another Nix package whose name differs
 from the product (`gtk4` against `gtk`) misses CVEs, and a name shared by
 unrelated software can match CVEs of the other one; a CPE in
 `meta.identifiers.cpe` with its vendor makes the match exact. CVEs that the NVD has not analysed are found for the
-kernel and for packages of PyPI, crates.io, npm and Go. Versions are compared by their release part and
+kernel and for packages of PyPI, crates.io, npm, Go, NuGet, Maven, Packagist
+and Hex. Versions are compared by their release part and
 an upstream patch release such as `p2` of `1.9.17p2`.
 NVD ranges written for another versioning scheme compare loosely.
 

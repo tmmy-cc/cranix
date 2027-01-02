@@ -324,6 +324,19 @@ pub fn cvss3_score(vector: &str) -> Option<f64> {
     })
 }
 
+/// The ecosystems whose advisories OSV has and the scan knows, apart from
+/// the kernel (`Linux`).
+pub const OSV_ECOSYSTEMS: [&str; 8] = [
+    "PyPI",
+    "crates.io",
+    "npm",
+    "Go",
+    "NuGet",
+    "Maven",
+    "Packagist",
+    "Hex",
+];
+
 /// The OSV ecosystem of a purl type.
 fn osv_ecosystem(purl_type: &str) -> Option<&'static str> {
     Some(match purl_type {
@@ -331,8 +344,68 @@ fn osv_ecosystem(purl_type: &str) -> Option<&'static str> {
         "cargo" => "crates.io",
         "npm" => "npm",
         "golang" => "Go",
+        "nuget" => "NuGet",
+        "maven" => "Maven",
+        "composer" => "Packagist",
+        "hex" => "Hex",
         _ => return None,
     })
+}
+
+/// The name of a package as the database has it, of one in a purl or in an
+/// advisory.
+fn osv_name(eco: &str, name: &str) -> String {
+    match eco {
+        "PyPI" => pypi_normalize(name),
+        "NuGet" | "Packagist" => name.to_lowercase(),
+        "Maven" => name.replacen('/', ":", 1),
+        _ => name.to_string(),
+    }
+}
+
+/// A version of a package for a comparison with [`compare_versions`]:
+/// `1.0` and `1.0.0` are the same in these ecosystems, and only the words
+/// for a pre-release come before the release. `31.1-jre` is 31.1, and
+/// `2.4.6-p3` follows 2.4.6.
+fn osv_version(eco: &str, v: &str) -> String {
+    const BEFORE: &[&str] = &[
+        "a",
+        "alpha",
+        "b",
+        "beta",
+        "m",
+        "milestone",
+        "rc",
+        "cr",
+        "snapshot",
+        "pre",
+        "preview",
+        "ea",
+        "dev",
+        "incubating",
+    ];
+    let release = release_part(v);
+    if release.is_empty() || !matches!(eco, "NuGet" | "Maven" | "Packagist") {
+        return v.to_string();
+    }
+    let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
+    let rest = v[release.len()..].split('+').next().unwrap_or("");
+    let mut release = release;
+    while let Some(r) = release.strip_suffix(".0") {
+        release = r;
+    }
+    let word = rest.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+    let end = word.find(|c: char| !c.is_ascii_alphabetic());
+    let word = word[..end.unwrap_or(word.len())].to_lowercase();
+    if eco == "NuGet" || word.is_empty() || BEFORE.contains(&word.as_str()) {
+        return format!("{release}{rest}");
+    }
+    let numbers = rest.split(|c: char| !c.is_ascii_digit());
+    let numbers: Vec<&str> = numbers.filter(|n| !n.is_empty()).collect();
+    match numbers.is_empty() {
+        true => release.to_string(),
+        false => format!("{release}.0.{}", numbers.join(".")),
+    }
 }
 
 fn pypi_normalize(n: &str) -> String {
@@ -590,14 +663,10 @@ impl DbWriter {
             };
             // `Go`, `PyPI`, also `Debian:12`-like ecosystems with versions.
             let eco = eco.split(':').next().unwrap_or(eco);
-            if !matches!(eco, "PyPI" | "crates.io" | "npm" | "Go" | "Linux") {
+            if eco != "Linux" && !OSV_ECOSYSTEMS.contains(&eco) {
                 continue;
             }
-            let name = if eco == "PyPI" {
-                pypi_normalize(name)
-            } else {
-                name.to_string()
-            };
+            let name = osv_name(eco, name);
             let ranges: Vec<Value> = a["ranges"]
                 .as_array()
                 .into_iter()
@@ -1074,6 +1143,34 @@ fn in_osv_range(events: &Value, v: &str) -> bool {
         }
     }
     affected
+}
+
+/// [`osv_matches`] for a package of the ecosystem `eco`, by its rules for
+/// versions.
+fn osv_matches_in(eco: &str, entry: &Value, version: &str) -> bool {
+    if !matches!(eco, "NuGet" | "Maven" | "Packagist") {
+        return osv_matches(entry, version);
+    }
+    let listed = json!({ "versions": entry["versions"] });
+    if osv_matches(&listed, version) {
+        return true;
+    }
+    // `dev-main` is at no place among the releases.
+    if release_part(version).is_empty() {
+        return false;
+    }
+    let mut ranges = json!({ "ranges": entry["ranges"] });
+    for range in ranges["ranges"].as_array_mut().into_iter().flatten() {
+        // Each event has one version, by what happened in it.
+        for event in range.as_array_mut().into_iter().flatten() {
+            for (_, v) in event.as_object_mut().into_iter().flatten() {
+                if let Some(s) = v.as_str() {
+                    *v = osv_version(eco, s).into();
+                }
+            }
+        }
+    }
+    osv_matches(&ranges, &osv_version(eco, version))
 }
 
 fn osv_matches(entry: &Value, version: &str) -> bool {
@@ -1652,18 +1749,14 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
                 continue;
             };
             ecosystem_matched = true;
-            let name = if eco == "PyPI" {
-                pypi_normalize(&name)
-            } else {
-                name
-            };
+            let name = osv_name(eco, &name);
             let key = format!("{eco}/{name}");
             let mut entries = db.entries(&format!("osv:{key}"))?;
             if eco == "Go" {
                 share_packages(&mut entries, &name);
             }
             for e in &entries {
-                if osv_matches(e, &version) {
+                if osv_matches_in(eco, e, &version) {
                     add(
                         e["id"].as_str().unwrap_or("?").to_string(),
                         e,
@@ -2057,6 +2150,19 @@ mod tests {
         assert_eq!(compare_versions("1.0.0-beta.2", "1.0.0-beta.10"), Less);
         assert_eq!(compare_versions("3.0.13", "3.0.13"), Equal);
         assert_eq!(compare_versions("2.0.1", "2.0.01"), Equal);
+        // A package manager can have rules of its own.
+        let order = |eco, a, b| compare_versions(&osv_version(eco, a), &osv_version(eco, b));
+        assert_eq!(order("Maven", "31.1-jre", "31.1"), Equal);
+        assert_eq!(order("Maven", "4.1.100.Final", "4.1.100"), Equal);
+        assert_eq!(order("Maven", "9.4.51.v20230217", "9.4.52.v20230823"), Less);
+        assert_eq!(order("Maven", "2.0-beta9", "2.0"), Less);
+        assert_eq!(order("Maven", "1.0", "1.0.0"), Equal);
+        assert_eq!(order("NuGet", "8.0.0-ci.1", "8.0"), Less);
+        assert_eq!(order("NuGet", "8.0.1+abc", "8.0.1"), Equal);
+        assert_eq!(order("Packagist", "2.4.6-p3", "2.4.6-p5"), Less);
+        assert_eq!(order("Packagist", "v2.4.6-p3", "2.4.6"), Greater);
+        assert_eq!(order("Packagist", "2.4.6-p3", "2.4.7"), Less);
+        assert_eq!(order("Hex", "1.0.0-rc.1", "1.0.0"), Less);
         assert_eq!(release_part("5.2p37"), "5.2");
         assert_eq!(release_part("1.2.3-unstable-2024"), "1.2.3");
         assert_eq!(release_part("unstable"), "");

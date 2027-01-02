@@ -375,7 +375,7 @@ in [ node rust go helper ]
     let kept = names(&built["components"]);
     assert_eq!(kept, ["@scope/node", "My_Tool", "go", "rust"]);
 
-    // The npm modules of a package are not listed, and the BSI profile says
+    // The npm modules of a package cannot be listed, and the BSI profile says
     // so, where the crates of another are complete.
     let doc = env.sbom(&["--profile", "bsi", "--creator", "sbom@example.org"]);
     let of = |aggregate: &str| {
@@ -416,6 +416,69 @@ in [ node rust go helper ]
             w.starts_with("the dependencies in npmDeps of ") && w.ends_with("-app are not listed")
         };
         assert!(why.iter().all(named), "{why:?}");
+    }
+}
+
+/// The modules in what the package managers of other languages downloaded
+/// are parts of the package, which is complete if each has a name.
+#[test]
+fn vendored_dependencies_are_listed() {
+    let env = Env::new("vendored");
+    fs::write(
+        env.root.join("app.nix"),
+        r#"
+let
+  sys = builtins.currentSystem;
+  drv = name: script: attrs: derivation ({
+    inherit name; system = sys; builder = "/bin/sh"; args = [ "-c" script ];
+  } // attrs);
+  lock = builtins.toFile "lock" ''{ "lockfileVersion": 3, "packages": {
+    "": { "name": "web" },
+    "node_modules/@s/a": { "version": "1.2.3" },
+    "node_modules/tool": { "version": "4.0.0", "dev": true } } }'';
+  npm = drv "web-npm-deps" "/bin/mkdir $out; /bin/cat ${lock} > $out/package-lock.json" { };
+  zig = drv "z-zig-deps" "/bin/mkdir -p $out/N-V-__8AAG $out/clap-0.11.0-oBajB-HnAQDPCKYzwF7rO3qDFwRcD39Q0DALlTSz5H7e" { };
+  nupkg = n: drv "${n}.nupkg" "echo x > $out" { };
+  unpacked = drv "Log4Net-2.0.8" "echo ${nupkg "Log4Net.2.0.8"} > $out" { };
+  farm = drv "app-nuget-deps" "echo ${nupkg "A.B.1.0.0-rc.1"} ${unpacked} > $out" { };
+  pkg = pname: attrs: drv "${pname}-1.0" "echo ${pname} > $out" ({ inherit pname; version = "1.0"; } // attrs);
+in [
+  (derivation {
+    name = "web-1.0"; system = sys; builder = "/bin/sh"; __structuredAttrs = true; outputs = [ "out" ];
+    args = [ "-c" ". $NIX_ATTRS_SH_FILE; echo web > \${outputs[out]}" ];
+    pname = "web"; version = "1.0"; npmDeps = npm;
+  })
+  (pkg "zigged" { zigDeps = zig; })
+  (pkg "net" { dotnetBuildType = "Release"; buildInputs = [ farm ]; })
+]
+"#,
+    )
+    .unwrap();
+    // No output is there before the first call, which fetches the lists.
+    let bsi = ["--profile", "bsi", "--creator", "sbom@example.org"];
+    for args in [&["--build-time"][..], &bsi] {
+        let doc = env.sbom(args);
+        let parts = |name: &str| -> (Vec<String>, Vec<String>) {
+            let mut all = doc["components"].as_array().unwrap().iter();
+            let c = all.find(|c| c["name"] == name).unwrap();
+            let all = |k: &str| c[k].as_array().cloned().unwrap_or_default();
+            let inner = all("components");
+            let inner = inner.iter().filter_map(|c| c["purl"].as_str());
+            let why = all("properties");
+            let why = why.iter().filter(|p| p["name"] == "cranix:incomplete");
+            (
+                inner.map(String::from).collect(),
+                why.map(|p| p["value"].as_str().unwrap().into()).collect(),
+            )
+        };
+        let listed = |p: &[&str]| (p.iter().map(|p| p.to_string()).collect(), vec![]);
+        assert_eq!(parts("web"), listed(&["pkg:npm/%40s/a@1.2.3"]), "{args:?}");
+        let net = ["pkg:nuget/A.B@1.0.0-rc.1", "pkg:nuget/Log4Net@2.0.8"];
+        assert_eq!(parts("net"), listed(&net));
+        let some = "some of the dependencies in zigDeps are not listed";
+        let why = vec![some.into(); usize::from(args == bsi)];
+        let zigged = (vec!["pkg:generic/clap@0.11.0".into()], why);
+        assert_eq!(parts("zigged"), zigged);
     }
 }
 

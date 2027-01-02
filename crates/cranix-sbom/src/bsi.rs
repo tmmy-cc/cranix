@@ -94,7 +94,7 @@ fn creator(c: &Component, root: bool, own: &Creator) -> Option<Creator> {
         .or_else(|| (c.generated || (root && c.sources.is_empty())).then(|| own.clone()))
 }
 
-/// The page of a crate, module or npm package at its registry.
+/// The page of a module at the registry of its ecosystem.
 fn registry_page(purl: &str) -> Option<Creator> {
     let (kind, rest) = purl.strip_prefix("pkg:")?.split_once('/')?;
     let name = rest.rsplit_once('@').map_or(rest, |(n, _)| n);
@@ -102,6 +102,10 @@ fn registry_page(purl: &str) -> Option<Creator> {
         "cargo" => "https://crates.io/crates/",
         "golang" => "https://pkg.go.dev/",
         "npm" => "https://www.npmjs.com/package/",
+        "nuget" => "https://www.nuget.org/packages/",
+        "composer" => "https://packagist.org/packages/",
+        "hex" => "https://hex.pm/packages/",
+        "maven" => "https://central.sonatype.com/artifact/",
         _ => return None,
     };
     Some(Creator::Url(format!("{at}{name}")))

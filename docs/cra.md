@@ -97,8 +97,11 @@ the required fields that are still missing. These cannot always be filled:
   from those of partial patches, which a person has to assess.
 
 Files count as executable or as archives by their first bytes, mode and ending.
-A package with vendored dependencies of which no module is listed, such as those
-of npm, Maven, Composer or NuGet, counts as `incomplete`. The property
+The modules of Cargo, Go, npm, pnpm, Yarn, Bun, NuGet, Maven, Gradle, Composer,
+Mix and Zig are listed from what the package manager downloaded. The lists of pnpm,
+Yarn, Bun, NuGet, Maven, Gradle, Mix and Zig also have what only the build needs. A
+package with vendored dependencies that cannot be listed, or only in part because a
+download has no name and version, counts as `incomplete`. The property
 `cranix:incomplete` of a component gives each reason; in SPDX 3 the comment of the
 package has them. A NixOS system is often incomplete because its security
 wrappers have a C library linked in. Libraries that were copied into the source of

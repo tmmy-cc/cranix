@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::Cli;
 
-const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,Linux] [--nvd-years FIRST-LAST | --no-nvd] [--no-kev] [--no-epss] [--cve-list]
+const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,NuGet,Maven,Packagist,Hex,Linux] [--nvd-years FIRST-LAST | --no-nvd] [--no-kev] [--no-epss] [--cve-list]
        cranix vuln-db import [--db DIR] [--osv FILE|DIR]... [--nvd FEED.json[.gz]]... [--kev FILE.json] [--epss FILE.csv[.gz]] [--cve-list FILE]";
 const SCAN_USAGE: &str = "usage: cranix vuln-scan SBOM [--db DIR] [--vex FILE]... [--fail-on any|low|medium|high|critical|exploited]
                         [--max-db-age DURATION] [--report FILE]
@@ -310,9 +310,11 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
         return Err(DB_USAGE.into());
     };
     let mut db = default_db();
-    let mut ecosystems: Vec<String> = ["PyPI", "crates.io", "npm", "Go", "Linux"]
-        .map(String::from)
-        .to_vec();
+    let mut ecosystems: Vec<String> = cranix_sbom::vuln::OSV_ECOSYSTEMS
+        .iter()
+        .chain(&["Linux"])
+        .map(|e| e.to_string())
+        .collect();
     let this_year = 1970 + now() / 31_556_952;
     let mut years = Some((2002, this_year));
     let mut osv_in = Vec::new();
