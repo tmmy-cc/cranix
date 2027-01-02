@@ -35,7 +35,8 @@ are the version's section of [CHANGELOG.md](CHANGELOG.md).
    minor release may change behaviour, a patch release only fixes.
 2. On a branch off `main`:
    - set `version` in `[workspace.package]` of `Cargo.toml`, and run
-     `nix develop -c cargo update --workspace` so `Cargo.lock` follows;
+     `nix develop -c cargo update --workspace` there and in `fuzz/`, so that
+     both `Cargo.lock` files follow;
    - in `CHANGELOG.md`, rename `## [Unreleased]` to
      `## [X.Y.Z] - YYYY-MM-DD` (today's date), add a new empty
      `## [Unreleased]` above it, and update the links at the bottom;

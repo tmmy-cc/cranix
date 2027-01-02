@@ -690,6 +690,24 @@
                 </div>
                 <div class="prose release-notes reveal">
                     <!-- begin releases -->
+                    <h3 id="release-0.5.1">cranix 0.5.1 <span class="release-date"><time datetime="2027-01-02">2027-01-02</time></span></h3>
+                    <p>cranix 0.5.1 targets Nix 2.35.6, as 0.5.0 does. It finds and repairs paths that a cache replaced under 0.4.0 or earlier.</p>
+                    <p><strong>Check the store once after the upgrade</strong> if it ever took paths from a cache that you do not trust fully:</p>
+                    <ul>
+                        <li>First, <code>cranix store verify --all --no-trust</code> names the paths that are damaged or were replaced.</li>
+                        <li>Then <code>cranix store repair PATH</code>, as root or a trusted user, replaces such a path from a cache or by a build of its deriver. If neither is there, as for many sources, it fails: delete the path and what refers to it, and evaluate or fetch it again.</li>
+                        <li>Packages that were built on this machine from a replaced path pass the check, but keep what came from it. Delete them and build them again. <code>cranix build --rebuild</code> shows whether one differs.</li>
+                    </ul>
+                    <p><strong>From 0.4.0 or earlier, do not uninstall first</strong>, as the old installer asks: after a fresh install that deletes <code>/nix</code> with every package and profile in it. Run <code>curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade</code> instead. On NixOS and nix-darwin, update the flake input.</p>
+                    <h4>Security</h4>
+                    <ul>
+                        <li><code>store verify</code>, <code>nix-store --verify --check-contents</code> and <code>nix-store --verify-path</code> compare the contents of content-addressed paths with their address. A path whose contents a cache replaced under 0.4.0 or earlier passed as intact after an upgrade. <code>cranix store verify --all --no-trust</code> finds such paths, and <code>cranix store repair PATH</code> replaces them from a cache or by a build of their deriver, if there is one</li>
+                    </ul>
+                    <h4>Fixed</h4>
+                    <ul>
+                        <li>A repair fails when the path is still damaged after the build of its deriver. It reported success. One path that cannot be repaired no longer keeps the others from it, and no repair builds from paths or derivations that are damaged</li>
+                        <li>Git hashes of files whose names differ only in case are right on macOS, and two files that stand for the same name are an error</li>
+                    </ul>
                     <h3 id="release-0.5.0">cranix 0.5.0 <span class="release-date"><time datetime="2027-01-02">2027-01-02</time></span></h3>
                     <p>cranix 0.5.0 targets Nix 2.35.6, as 0.4.0 does. It fixes security problems of all earlier releases, so an upgrade is advised.</p>
                     <p><strong>Upgrade with the installer of this release.</strong> The one of 0.4.0 and before asks for an uninstall first. Do not do that: after a fresh install it deletes <code>/nix</code> with every package and profile in it. Run <code>curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade</code> instead, which keeps them. On NixOS and nix-darwin, update the flake input.</p>
