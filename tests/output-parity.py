@@ -47,6 +47,10 @@ python3Packages.requests ocamlPackages.findlib haskellPackages.split
 rubyPackages.rake runit writeText-example
 """.split()
 
+# GHC before 9.12 numbers what it compiles in parallel in the order of the
+# threads, so that two builds differ. With one core they are the same.
+ONE_CORE = {"nixfmt"}
+
 REBUILDS = 8
 # Of one command, in seconds: a build that hangs is a failure.
 TIMEOUT = 5400
@@ -236,11 +240,11 @@ def changed(a, b):
     return {n for n in a.keys() | b.keys() if a.get(n) != b.get(n)}
 
 
-def varies(nix, deriver, path, files):
+def varies(nix, deriver, path, files, cores):
     """Whether `files` of `path` vary between builds of Nix as well."""
     seen = set()
     for _ in range(REBUILDS):
-        r = nix.run("nix-store", "-r", deriver, "--check", "--keep-failed", check=False)
+        r = nix.run("nix-store", "-r", deriver, "--check", "--keep-failed", *cores, check=False)
         other = f"{nix.root}{path}.check"
         # Nix keeps the outputs that differ under this name.
         if "may not be deterministic" in r.stderr and os.path.lexists(other):
@@ -284,6 +288,7 @@ def compare(kind, name, both, nixpkgs, report):
         print(f"DIFFERENT  {name}: {drvs}", flush=True)
         return
     drv = drvs[0]
+    cores = ["--option", "cores", "1"] if name in ONE_CORE else []
     for t in both:
         if kind == "package":
             shown = json.loads(nix.run("nix", "derivation", "show", drv).stdout)
@@ -297,7 +302,7 @@ def compare(kind, name, both, nixpkgs, report):
             ]
             if wanted:
                 t.run("nix-store", "-r", *wanted)
-            build(t, name, report, drv, "--option", "substitute", "false")
+            build(t, name, report, drv, "--option", "substitute", "false", *cores)
         else:
             build(t, name, report, drv)
     # What was built here has no signature of the cache.
@@ -344,7 +349,7 @@ def compare(kind, name, both, nixpkgs, report):
         files = changed(*[t.root + path for t in both])
         entry["files"] = sorted(files)[:20]
         same = all(a.get(k) == b.get(k) for k in ["references", "ca"])
-        excused = same and varies(nix, deriver, path, files)
+        excused = same and varies(nix, deriver, path, files, cores)
         report["unreproducible" if excused else "different"].append(entry)
         print("\n".join(entry["files"]), flush=True)
         print(f"{'VARIES' if excused else 'DIFFERENT':10} {path}", flush=True)
