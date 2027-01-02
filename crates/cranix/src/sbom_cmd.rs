@@ -252,6 +252,11 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
             keep.own_results = true;
             keep.keep_going = true;
             if let Err(e) = flake_cmd::realise_opt(&ev, cli, &vendor, true, keep) {
+                if cranix_store::interrupt::is_pending()
+                    || e.contains(cranix_store::interrupt::MESSAGE)
+                {
+                    return Err(e);
+                }
                 cranix_store::failure::clear();
                 cranix_fetchers::warn(format!("cannot fetch all vendored dependencies: {e}"));
             }
