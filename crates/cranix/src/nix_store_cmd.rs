@@ -187,7 +187,8 @@ fn verify_path(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut intact = true;
     for a in args {
         let p = parse_store_path(view.dir(), a)?;
-        let expected = view.valid(&p)?.info.nar_hash.clone();
+        let entry = view.valid(&p)?;
+        let expected = entry.info.nar_hash.clone();
         let mut sink = HashSink::new(expected.algo);
         objects.dump(&p, &mut sink)?;
         let got = sink.finish().0;
@@ -198,6 +199,9 @@ fn verify_path(cli: &Cli, args: &[String]) -> Result<(), String> {
                 shown(&expected),
                 shown(&got)
             );
+            intact = false;
+        } else if let Some(e) = objects.wrong_address(&entry.info)? {
+            problem!("{e}");
             intact = false;
         }
     }

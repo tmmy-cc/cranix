@@ -66,7 +66,7 @@ pub fn dump_hash(p: &Path, algo: HashAlgo) -> io::Result<(Mode, Hash)> {
     let mut entries: BTreeMap<Vec<u8>, (Mode, Hash, usize)> = BTreeMap::new();
     for e in fs::read_dir(p)? {
         let e = e?;
-        let name = e.file_name().as_bytes().to_vec();
+        let name = crate::nar::archived_name(e.file_name().as_bytes()).to_vec();
         let (mode, h) = dump_hash(&e.path(), algo)?;
         let len = name.len();
         let mut key = name;
@@ -118,5 +118,24 @@ mod tests {
             sha256.1.to_base16(),
             "1f74715f41850bfe0248226a2e6fd969db66d6ae24d9181ca688cb59c86e1899",
         );
+    }
+
+    /// On macOS `a` beside `A` gets another name on disk, which is not hashed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn names_that_differ_in_case_are_hashed_as_they_were() {
+        let d = std::env::temp_dir().join(format!("cranix-git-case-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let mut names = crate::nar::FileNames::default();
+        for (name, text) in [("A", "upper\n"), ("a", "lower\n")] {
+            let file = names.next(name.as_bytes());
+            fs::write(d.join(std::ffi::OsStr::from_bytes(&file)), text).unwrap();
+        }
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
+        let (_, h) = dump_hash(&d, HashAlgo::Sha1).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        // git mktree of the blobs A and a
+        assert_eq!(h.to_base16(), "f17c65fa259044620f9cd94e4162e354a049b093");
     }
 }

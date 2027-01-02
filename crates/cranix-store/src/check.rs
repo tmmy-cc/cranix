@@ -263,7 +263,10 @@ impl Store {
                     };
                     if repair {
                         let there = Store::nar_hash(&registered).ok().map(|(h, _)| h);
-                        if there.is_none() || there != want {
+                        // What a cache put there in place of the contents of
+                        // the address has the hash that it came with.
+                        let other = ca.is_some() && want.as_ref() != Some(&got);
+                        if there.is_none() || there != want || other {
                             damaged.push((infos.len(), real, want.as_ref() != Some(&got)));
                         } else if want.as_ref() != Some(&got) {
                             left.push(name.as_str());

@@ -57,6 +57,11 @@ impl Store {
                 Some(drv) => self.rebuild_damaged(&drv, opts)?,
                 None => return Err(format!("cannot repair path '{shown}'")),
             }
+            // The deriver is what a cache said, and may make other paths.
+            let now = self.verify_paths(std::slice::from_ref(&p), true)?;
+            if !matches!(now[..], [(_, Verdict::Intact)]) {
+                return Err(format!("cannot repair path '{shown}'"));
+            }
         }
         Ok(())
     }
@@ -121,7 +126,8 @@ impl Store {
     }
 
     /// Checks that every valid path is there and, with `contents`, that its
-    /// contents and the files of `.links` still have their hashes, and
+    /// contents and the files of `.links` still have their hashes and content
+    /// addresses, and
     /// repairs what is not with `repair`. `report` gets the messages of
     /// Nix. Returns whether errors are left.
     pub fn verify_store(
@@ -197,6 +203,10 @@ impl Store {
                         hash_of(&expected),
                         hash_of(&got)
                     ));
+                    left |= !self.repaired(&p, repair, report);
+                }
+                Verdict::Misaddressed(e) => {
+                    report(&e);
                     left |= !self.repaired(&p, repair, report);
                 }
                 Verdict::Missing => left = true,
