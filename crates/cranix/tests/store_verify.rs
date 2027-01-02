@@ -280,6 +280,147 @@ fn contents_of_another_address_are_found_and_repaired() {
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert_eq!(std::fs::read(&fetched).unwrap(), b"evil\n");
 
+    // A cache can also name an address for a path that has none.
+    let other_path = out(run("nix-store", &["--query", "--outputs", &other_drv]));
+    let sql = "update ValidPaths set ca = ?1 where path = ?2";
+    let wrong = "fixed:r:sha256:0000000000000000000000000000000000000000000000000000";
+    assert_eq!(db.execute(sql, [wrong, &other_path]).unwrap(), 1);
+    let o = run("nix-store", &["--verify-path", &other_path]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    out(run("nix-store", &["--repair-path", &other_path]));
+    out(run("nix-store", &["--verify-path", &other_path]));
+    let ca: Option<String> = db
+        .query_row(
+            "select ca from ValidPaths where path = ?1",
+            [&other_path],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ca, None);
+
+    // What nobody can repair does not keep others from it, except for what
+    // is built from it. The other one comes after it by name.
+    let nix = format!(
+        r#"let
+      sh = name: text: derivation {{ inherit name; system = builtins.currentSystem;
+        builder = "/bin/sh"; args = [ "-c" text ]; }};
+      flat = builtins.storePath {flat};
+      others = builtins.genList (i: sh "other-${{toString i}}" "echo fine > $out") 256;
+      after = builtins.filter (o: o.outPath > "${{flat}}") others;
+      other = builtins.head (after ++ others);
+      user = sh "user" "read x < ${{flat}}; echo $x ${{flat}} > $out";
+    in {{ inherit other user;
+      top = sh "top" "echo ${{other}} ${{user}} > $out"; }}"#
+    );
+    let build = |attr: &str| out(run("nix-build", &["--no-out-link", "-E", &nix, "-A", attr]));
+    let [top, other, user] = ["top", "other", "user"].map(build);
+    let modify = |p: &str| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(p, "modified\n").unwrap();
+    };
+    modify(&other);
+    modify(&user);
+    let o = run("nix-store", &["--repair-path", &top]);
+    assert!(!o.status.success(), "{}", err(&o));
+    let unfixed = format!("cannot repair path '{flat}'");
+    assert!(err(&o).contains(&unfixed), "{}", err(&o));
+    let built_from = format!("it is built from '{flat}', which is damaged");
+    assert!(err(&o).contains(&built_from), "{}", err(&o));
+    assert_eq!(std::fs::read(&other).unwrap(), b"fine\n", "{}", err(&o));
+    let o = run("nix-store", &["--verify-path", &user]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+
+    // Nor is what is built from it used, when that has to be made first.
+    let nix = format!(
+        r#"let
+      sh = name: text: derivation {{ inherit name; system = builtins.currentSystem;
+        builder = "/bin/sh"; args = [ "-c" text ]; }};
+      chain = n: sh "chain-${{toString n}}" (if n == 0 then "echo chain > $out"
+        else "read x < ${{chain (n - 1)}}; echo $x > $out");
+    in rec {{ between = sh "between" "read x < ${{builtins.storePath {flat}}}; echo $x > $out";
+      last = sh "last" "read x < ${{between}}; echo $x > $out";
+      chained = builtins.genList chain 6; }}"#
+    );
+    let build = |attr: &str| out(run("nix-build", &["--no-out-link", "-E", &nix, "-A", attr]));
+    let [between, last] = ["between", "last"].map(build);
+    out(run("nix-store", &["--delete", &between]));
+    modify(&last);
+    let o = run("nix-store", &["--repair-path", &last]);
+    assert!(!o.status.success(), "{}", err(&o));
+    assert!(err(&o).contains(&built_from), "{}", err(&o));
+    assert!(!std::path::Path::new(&between).exists());
+
+    for o in [
+        run(
+            "nix-build",
+            &["--no-out-link", "--repair", "-E", &nix, "-A", "between"],
+        ),
+        daemon(
+            "nix-build",
+            &["--no-out-link", "--repair", "-E", &nix, "-A", "between"],
+        ),
+    ] {
+        assert!(!o.status.success(), "{}", err(&o));
+        assert!(err(&o).contains(&built_from), "{}", err(&o));
+        assert!(!std::path::Path::new(&between).exists());
+    }
+
+    // A build with --repair repairs what is there.
+    let args = ["--no-out-link", "--repair", "-E", &nix, "-A", "chained"];
+    for build in [&run as &dyn Fn(&str, &[&str]) -> Output, &daemon] {
+        let chained = out(build("nix-build", &args));
+        let first = chained.lines().next().unwrap();
+        modify(first);
+        out(build("nix-build", &args));
+        assert_eq!(std::fs::read(first).unwrap(), b"chain\n");
+    }
+
+    // Nor a derivation that was changed.
+    let drv = out(run("nix-store", &["--query", "--deriver", &other]));
+    let text = std::fs::read_to_string(&drv).unwrap();
+    modify(&drv);
+    std::fs::write(&drv, text.replace("echo fine", "echo evil")).unwrap();
+    modify(&other);
+    let o = run("nix-store", &["--repair-path", &other]);
+    assert!(!o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains(&format!("built from '{drv}', which is damaged")),
+        "{}",
+        err(&o)
+    );
+    std::fs::write(&drv, text).unwrap();
+
+    // Paths are repaired in whatever order they need, also by one command.
+    let chained = build("chained");
+    let chained: Vec<&str> = chained.lines().collect();
+    assert_eq!(chained.len(), 6);
+    chained.iter().for_each(|p| modify(p));
+    let o = run("nix-store", &["--verify", "--check-contents", "--repair"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    for p in &chained {
+        assert_eq!(std::fs::read(p).unwrap(), b"chain\n", "{}", err(&o));
+    }
+    assert_eq!(std::fs::read(&other).unwrap(), b"fine\n", "{}", err(&o));
+    for reversed in [false, true] {
+        let mut args = vec!["--repair-path"];
+        args.extend(&chained);
+        if reversed {
+            args[1..].reverse();
+        }
+        chained.iter().for_each(|p| modify(p));
+        out(run("nix-store", &args));
+        for p in &chained {
+            assert_eq!(std::fs::read(p).unwrap(), b"chain\n");
+        }
+    }
+    modify(&other);
+    assert!(
+        !run("nix-store", &["--repair-path", &flat, &other])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(&other).unwrap(), b"fine\n");
+
     // What cannot be read has no wrong address.
     let file = root.join("no-directory");
     std::fs::write(&file, "").unwrap();

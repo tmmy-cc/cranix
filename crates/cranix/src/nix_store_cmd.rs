@@ -101,11 +101,8 @@ pub fn run(cli: &Cli, args: &[String]) -> Result<(), String> {
         "repair-path" => {
             flags(&[])?;
             let dir = View::open(cli)?.dir().clone();
-            for a in &args {
-                check_cmd::repair_path(cli, &parse_store_path(&dir, a)?)?;
-            }
-            progress::close();
-            Ok(())
+            let paths = args.iter().map(|a| parse_store_path(&dir, a));
+            check_cmd::repair_paths(cli, paths.collect::<Result<Vec<_>, _>>()?)
         }
         "export" => {
             flags(&[])?;

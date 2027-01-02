@@ -801,7 +801,7 @@ impl<'d> Conn<'d> {
                         if mode == MODE_CHECK {
                             return self.check_all(&targets);
                         }
-                        let r = self.build_targets(&targets);
+                        let r = self.build_targets(&targets, mode == MODE_REPAIR);
                         self.add_build_results(&targets, &r);
                         let built = r?;
                         match mode {
@@ -822,8 +822,9 @@ impl<'d> Conn<'d> {
                     .and_then(|()| match mode {
                         MODE_CHECK => self.check_with_results(&targets),
                         _ => {
-                            let results = self.build_with_results(&targets)?;
-                            if mode == MODE_REPAIR {
+                            let repair = mode == MODE_REPAIR;
+                            let results = self.build_with_results(&targets, repair)?;
+                            if repair {
                                 let built = results.iter().flat_map(|(_, r)| {
                                     r.built_outputs.values().map(|o| o.out_path.clone())
                                 });
@@ -1191,7 +1192,7 @@ impl<'d> Conn<'d> {
         let mut out = Vec::new();
         for t in targets {
             let DerivedPath::Built { drv, outputs } = t else {
-                out.extend(self.build_with_results(std::slice::from_ref(t))?);
+                out.extend(self.build_with_results(std::slice::from_ref(t), false)?);
                 continue;
             };
             if !done.contains_key(drv) {
@@ -1708,9 +1709,14 @@ impl<'d> Conn<'d> {
         &self,
         wanted: &Wanted,
         failures: Option<Arc<Mutex<Failures>>>,
+        repair: bool,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let _g = self.d.gc.read().unwrap();
         let mut opts = self.build_opts();
+        if repair {
+            // What is missing is not built from what has to be repaired.
+            opts.intact.get_or_insert_default();
+        }
         opts.failures = failures;
         if !self.substitute {
             opts.substitute = false;
@@ -1751,9 +1757,10 @@ impl<'d> Conn<'d> {
     fn build_targets(
         &self,
         targets: &[DerivedPath],
+        repair: bool,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let drvs = self.drvs_of(targets)?;
-        self.realise(&drvs, None)
+        self.realise(&drvs, None, repair)
     }
 
     /// Holds the outputs of `targets` with the connection (`BuildPaths`
@@ -1810,6 +1817,7 @@ impl<'d> Conn<'d> {
     fn build_with_results(
         &self,
         targets: &[DerivedPath],
+        repair: bool,
     ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         let s = self.store();
         let mut before = BTreeMap::new();
@@ -1829,7 +1837,7 @@ impl<'d> Conn<'d> {
         let failures = Arc::new(Mutex::new(Failures::default()));
         let all = self
             .drvs_of(targets)
-            .and_then(|d| self.realise(&d, Some(failures.clone())));
+            .and_then(|d| self.realise(&d, Some(failures.clone()), repair));
         let failures = std::mem::take(&mut *failures.lock().unwrap());
         // The message of a build that failed `wanted` outputs of `drv`. All
         // outputs are valid when only the post-build hook failed; it does not

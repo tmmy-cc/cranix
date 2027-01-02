@@ -17,15 +17,39 @@ pub fn cmd_repair(cli: &Cli, args: &[String]) -> Result<(), String> {
     for a in args {
         operands.accept(&a)?;
     }
-    for p in operands.paths(cli)?.1 {
-        repair_path(cli, &p)?;
-    }
+    repair_paths(cli, operands.paths(cli)?.1)
+}
+
+/// Repairs each of `paths`, also when another one fails, and tries those
+/// that failed again when others were repaired, which they may be built from.
+pub fn repair_paths(
+    cli: &Cli,
+    paths: impl IntoIterator<Item = cranix_core::StorePath>,
+) -> Result<(), String> {
+    let mut todo: Vec<_> = paths.into_iter().collect();
+    let errors = loop {
+        let (mut left, mut errors) = (Vec::new(), Vec::new());
+        for p in &todo {
+            if let Err(e) = repair_path(cli, p) {
+                cranix_store::interrupt::check()?;
+                left.push(p.clone());
+                errors.push(e);
+            }
+        }
+        if left.is_empty() || left.len() == todo.len() {
+            break errors;
+        }
+        todo = left;
+    };
     progress::close();
-    Ok(())
+    match errors.is_empty() {
+        true => Ok(()),
+        false => Err(errors.join("\n")),
+    }
 }
 
 /// Fetches or builds the store path `p` again.
-pub fn repair_path(cli: &Cli, p: &cranix_core::StorePath) -> Result<(), String> {
+fn repair_path(cli: &Cli, p: &cranix_core::StorePath) -> Result<(), String> {
     if let Some(u) = &cli.remote {
         return remote::Session::with_settings(u, cli)?.repair(std::slice::from_ref(p));
     }

@@ -4,7 +4,7 @@
 //! their children's hashes. Unlike `git write-tree`, empty directories
 //! are kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -64,9 +64,17 @@ pub fn dump_hash(p: &Path, algo: HashAlgo) -> io::Result<(Mode, Hash)> {
     }
     // Directory entries sort as if their names ended in '/'.
     let mut entries: BTreeMap<Vec<u8>, (Mode, Hash, usize)> = BTreeMap::new();
+    let mut names = HashMap::new();
     for e in fs::read_dir(p)? {
         let e = e?;
         let name = crate::nar::archived_name(e.file_name().as_bytes()).to_vec();
+        if let Some(other) = names.insert(name.clone(), e.path()) {
+            return Err(io::Error::other(format!(
+                "file name collision between '{}' and '{}'",
+                other.display(),
+                e.path().display()
+            )));
+        }
         let (mode, h) = dump_hash(&e.path(), algo)?;
         let len = name.len();
         let mut key = name;
@@ -134,7 +142,12 @@ mod tests {
         }
         assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
         let (_, h) = dump_hash(&d, HashAlgo::Sha1).unwrap();
+        // Two files that stand for the same name.
+        fs::write(d.join("b"), "").unwrap();
+        fs::create_dir(d.join("b~nix~case~hack~1")).unwrap();
+        let e = dump_hash(&d, HashAlgo::Sha1).unwrap_err().to_string();
         fs::remove_dir_all(&d).unwrap();
+        assert!(e.contains("file name collision"), "{e}");
         // git mktree of the blobs A and a
         assert_eq!(h.to_base16(), "f17c65fa259044620f9cd94e4162e354a049b093");
     }

@@ -75,6 +75,9 @@ impl Store {
     /// Rebuilds `drv_path` and puts its outputs in the place of those whose
     /// contents no longer have their hash.
     pub(crate) fn rebuild_damaged(&self, drv_path: &StorePath, opts: &BuildOptions) -> Result<()> {
+        let opts = &crate::repair::careful(opts);
+        // It is read before its inputs are known.
+        self.check_intact(drv_path, [drv_path], opts)?;
         crate::cancel::until_stopped(opts, &|| (), |opts| self.check_with(drv_path, opts, true))
             .map(|_| ())
     }
@@ -156,6 +159,7 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
 
         let inputs = self.input_closure(&drv, &HashMap::new())?;
+        self.check_build_inputs(drv_path, &drv, &inputs, opts)?;
         let mut opts = opts.clone();
         opts.upload = None;
         opts.hook = None;
@@ -249,7 +253,8 @@ impl Store {
                     self.rewrite_path(real, &redirected)?;
                 }
                 let registered = self.real_path(p);
-                let want = self.query_info(p)?.map(|i| i.nar_hash);
+                let recorded = self.query_info(p)?;
+                let want = recorded.as_ref().map(|i| i.nar_hash.clone());
                 let (got, nar_size) = Store::nar_hash(real)?;
                 if repair || want.as_ref() == Some(&got) {
                     let references = match checks.discards(name) {
@@ -266,8 +271,13 @@ impl Store {
                         // What a cache put there in place of the contents of
                         // the address has the hash that it came with.
                         let other = ca.is_some() && want.as_ref() != Some(&got);
-                        if there.is_none() || there != want || other {
-                            damaged.push((infos.len(), real, want.as_ref() != Some(&got)));
+                        // A cache can also name an address that is not the
+                        // one of the output.
+                        let named = recorded.and_then(|i| i.ca);
+                        let misnamed = named.is_some() && named != ca;
+                        if there.is_none() || there != want || other || misnamed {
+                            let register = want.as_ref() != Some(&got) || misnamed;
+                            damaged.push((infos.len(), real, register));
                         } else if want.as_ref() != Some(&got) {
                             left.push(name.as_str());
                         }

@@ -55,6 +55,9 @@ pub struct BuildOptions {
     /// Where a realisation notes the builds that fail, if the caller wants
     /// to tell them apart.
     pub failures: Option<Arc<Mutex<Failures>>>,
+    /// Set for a repair: what a build reads has to be intact. Holds the
+    /// paths that were found so.
+    pub intact: Option<Arc<Mutex<BTreeSet<StorePath>>>>,
     pub system: String,
     /// `extra-platforms`: systems this machine builds besides `system`,
     /// such as those `boot.binfmt.emulatedSystems` adds.
@@ -360,6 +363,7 @@ impl Default for BuildOptions {
             cancel: None,
             client: None,
             failures: None,
+            intact: None,
             system: host_system(),
             extra_platforms: Vec::new(),
             system_features: default_system_features(),
@@ -1251,6 +1255,8 @@ impl Store {
     ) -> Result<()> {
         self.auto_gc();
         let outputs = if needs_resolution(drv) {
+            // The resolved form no longer names these.
+            self.check_build_inputs(drv_path, drv, &BTreeSet::new(), opts)?;
             self.build_resolved(drv_path, drv, all, opts, built)
         } else {
             self.build_derivation(drv_path, drv, all, opts)
@@ -1450,6 +1456,10 @@ impl Store {
                 }
             }
 
+            if opts.intact.is_some() {
+                let inputs = self.input_closure(drv, all)?;
+                self.check_build_inputs(drv_path, drv, &inputs, opts)?;
+            }
             let _slot = match &opts.hook {
                 Some(h) => match h.build(self, drv_path, drv, opts, &log)? {
                     HookOutcome::Built(result) => {

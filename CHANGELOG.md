@@ -9,12 +9,12 @@ names the Nix release it is compatible with.
 
 ### Security
 
-- `store verify`, `nix-store --verify --check-contents` and `nix-store --verify-path` compare the contents of content-addressed paths with their address. A path whose contents a cache replaced under 0.4.0 or earlier passed as intact after an upgrade. `cranix store verify --all --no-trust` finds such paths, and `cranix store repair PATH` replaces them
+- `store verify`, `nix-store --verify --check-contents` and `nix-store --verify-path` compare the contents of content-addressed paths with their address. A path whose contents a cache replaced under 0.4.0 or earlier passed as intact after an upgrade. `cranix store verify --all --no-trust` finds such paths, and `cranix store repair PATH` replaces them from a cache or by a build of their deriver
 
 ### Fixed
 
-- A repair fails when the path is still damaged after the build of its deriver. It reported success
-- Git hashes of files whose names differ only in case are right on macOS
+- A repair fails when the path is still damaged after the build of its deriver. It reported success. One path that cannot be repaired no longer keeps the others from it, and no repair builds from paths or derivations that are damaged
+- Git hashes of files whose names differ only in case are right on macOS, and two files that stand for the same name are an error
 
 ## [0.5.0] - 2027-01-02
 
