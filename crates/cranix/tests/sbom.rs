@@ -439,7 +439,11 @@ let
   npm = drv "web-npm-deps" "/bin/mkdir $out; /bin/cat ${lock} > $out/package-lock.json" { };
   zig = drv "z-zig-deps" "/bin/mkdir -p $out/N-V-__8AAG $out/clap-0.11.0-oBajB-HnAQDPCKYzwF7rO3qDFwRcD39Q0DALlTSz5H7e" { };
   nupkg = n: drv "${n}.nupkg" "echo x > $out" { };
-  unpacked = drv "Log4Net-2.0.8" "echo ${nupkg "Log4Net.2.0.8"} > $out" { };
+  unpacked = drv "Shell.15.0-2.0.8" "echo ${nupkg "Shell.15.0.2.0.8"} > $out" { pname = "Shell.15.0"; version = "2.0.8"; };
+  hook = drv "nuget-package-hook" "echo hook > $out" { };
+  sdk = drv "Sdk.Ref-8.0.1" "echo sdk > $out" { pname = "Sdk.Ref"; version = "8.0.1"; nativeBuildInputs = [ hook ]; };
+  other = drv "other" "echo other > $out" { };
+  modules = drv "modules" "/bin/mkdir $out" { };
   farm = drv "app-nuget-deps" "echo ${nupkg "A.B.1.0.0-rc.1"} ${unpacked} > $out" { };
   pkg = pname: attrs: drv "${pname}-1.0" "echo ${pname} > $out" ({ inherit pname; version = "1.0"; } // attrs);
 in [
@@ -448,8 +452,11 @@ in [
     args = [ "-c" ". $NIX_ATTRS_SH_FILE; echo web > \${outputs[out]}" ];
     pname = "web"; version = "1.0"; npmDeps = npm;
   })
+  (pkg "two" { npmDeps = [ npm other ]; })
+  (pkg "bundled" { node_modules = "${modules}/node_modules"; })
+  (pkg "mixed" { dotnetBuildType = "Release"; buildInputs = [ farm sdk other ]; })
   (pkg "zigged" { zigDeps = zig; })
-  (pkg "net" { dotnetBuildType = "Release"; buildInputs = [ farm ]; })
+  (pkg "net" { dotnetBuildType = "Release"; buildInputs = [ farm sdk ]; })
 ]
 "#,
     )
@@ -473,13 +480,55 @@ in [
         };
         let listed = |p: &[&str]| (p.iter().map(|p| p.to_string()).collect(), vec![]);
         assert_eq!(parts("web"), listed(&["pkg:npm/%40s/a@1.2.3"]), "{args:?}");
-        let net = ["pkg:nuget/A.B@1.0.0-rc.1", "pkg:nuget/Log4Net@2.0.8"];
+        let net = [
+            "pkg:nuget/A.B@1.0.0-rc.1",
+            "pkg:nuget/Sdk.Ref@8.0.1",
+            "pkg:nuget/Shell.15.0@2.0.8",
+        ];
         assert_eq!(parts("net"), listed(&net));
         let some = "some of the dependencies in zigDeps are not listed";
         let why = vec![some.into(); usize::from(args == bsi)];
         let zigged = (vec!["pkg:generic/clap@0.11.0".into()], why);
         assert_eq!(parts("zigged"), zigged);
+        let gap = |w: &str| vec![w.to_string(); usize::from(args == bsi)];
+        let why = gap("some of the dependencies in npmDeps are not listed");
+        assert_eq!(parts("two"), (vec!["pkg:npm/%40s/a@1.2.3".into()], why));
+        let why = gap("the dependencies in node_modules are not listed");
+        assert_eq!(parts("bundled"), (vec![], why));
+        let why = gap("some of the dependencies in nugetDeps are not listed");
+        assert_eq!(parts("mixed"), (net.map(String::from).to_vec(), why));
     }
+}
+
+/// One download that fails does not keep the others from their lists, and
+/// an installation is not built for a list.
+#[test]
+fn a_failed_download_leaves_the_other_lists() {
+    let env = Env::new("failed");
+    fs::write(
+        env.root.join("app.nix"),
+        r#"
+let
+  drv = name: script: attrs: derivation ({
+    inherit name; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" script ];
+  } // attrs);
+  lock = builtins.toFile "lock" ''{ "lockfileVersion": 3, "packages": { "node_modules/a": { "version": "1" } } }'';
+  pkg = pname: attrs: drv "${pname}-1.0" "echo x > $out" ({ inherit pname; version = "1.0"; } // attrs);
+in [
+  (pkg "bad" { npmDeps = drv "bad-deps" "exit 1" { }; })
+  (pkg "good" { npmDeps = drv "good-deps" "/bin/mkdir $out; /bin/cat ${lock} > $out/package-lock.json" { }; })
+  (pkg "installed" { node_modules = drv "modules" "/bin/mkdir -p $out/node_modules" { }; })
+]
+"#,
+    )
+    .unwrap();
+    let doc = env.sbom(&["--build-time"]);
+    let mut all = doc["components"].as_array().unwrap().iter();
+    let good = all.find(|c| c["name"] == "good").unwrap();
+    assert_eq!(good["components"][0]["purl"], "pkg:npm/a@1");
+    let made = fs::read_dir(env.root.join("store")).unwrap().flatten();
+    let made = made.filter(|e| e.file_name().to_string_lossy().ends_with("-modules"));
+    assert_eq!(made.count(), 0);
 }
 
 /// A package that only arranges the outputs of another of its name anew

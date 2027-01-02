@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -23,8 +23,12 @@ pub struct Modules {
     pub partial: bool,
 }
 
+/// The most that is read of a file. The lock files of large packages have
+/// a few megabytes.
+pub const LIMIT: u64 = 1 << 28;
+
 impl Modules {
-    fn add(&mut self, ecosystem: &'static str, name: &str, version: &str) {
+    pub(crate) fn add(&mut self, ecosystem: &'static str, name: &str, version: &str) {
         if name.is_empty() || version.is_empty() {
             self.partial = true;
             return;
@@ -39,32 +43,48 @@ impl Modules {
     }
 }
 
+/// The text of a regular file below the directory `within`, after links.
+fn text(file: &Path, within: &Path) -> Option<String> {
+    let real = file.canonicalize().ok()?;
+    let meta = real.metadata().ok()?;
+    if !real.starts_with(within) || !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    std::fs::read_to_string(real).ok()
+}
+
 /// The modules in the directory `dir` that the attribute `attr` of a package
-/// names. `None` where it has no known form.
-pub fn read(dir: &Path, attr: &str) -> Option<Modules> {
-    let text = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
-    if let Some(t) = text("package-lock.json") {
+/// names, from files below `within`. `None` where it has no known form.
+pub fn read(dir: &Path, attr: &str, within: &Path) -> Option<Modules> {
+    let within = &within.canonicalize().ok()?;
+    if !dir.canonicalize().ok()?.starts_with(within) {
+        return None;
+    }
+    let top = |name: &str| text(&dir.join(name), within);
+    if let Some(t) = top("package-lock.json") {
         return npm(&t);
     }
     // What was installed, which has the packages for development only when
     // the package asks for them.
-    if let Some(t) = text("vendor/composer/installed.json") {
+    if let Some(t) = top("vendor/composer/installed.json") {
         return composer(&t);
     }
-    if let Some(t) = text("composer.lock") {
+    if let Some(t) = top("composer.lock") {
         return composer(&t);
     }
-    if let Some(t) = text("yarn.lock") {
+    if let Some(t) = top("yarn.lock") {
         return Some(yarn(&t));
     }
-    if let Ok(f) = std::fs::File::open(dir.join("pnpm-store.tar.zst")) {
+    let store = dir.join("pnpm-store.tar.zst").canonicalize().ok();
+    if let Some(f) = store.filter(|f| f.starts_with(within) && f.is_file()) {
+        let f = std::fs::File::open(f).ok()?;
         return pnpm(zstd::stream::read::Decoder::new(f).ok()?);
     }
     let found = match attr {
-        "mvnDeps" | "fetchedMavenDeps" | "mitmCache" | "gradleDeps" => maven(dir),
-        "mixFodDeps" => mix(dir),
-        "zigDeps" => zig(dir),
-        "node_modules" | "nodeModules" | "bunDeps" => node_modules(dir),
+        "mvnDeps" | "fetchedMavenDeps" | "mitmCache" | "gradleDeps" => maven(dir, within),
+        "mixFodDeps" => mix(dir, within),
+        "zigDeps" => zig(dir, within),
+        "node_modules" | "nodeModules" | "bunDeps" => node_modules(dir, within),
         _ => return None,
     };
     (found != Modules::default()).then_some(found)
@@ -209,7 +229,8 @@ fn pnpm(tar: impl Read) -> Option<Modules> {
         } else if name.ends_with("/index.db.sql") {
             known = true;
             let mut dump = Vec::new();
-            out.partial |= body.read_to_end(&mut dump).is_err();
+            let read = body.take(4 * LIMIT).read_to_end(&mut dump);
+            out.partial |= read.is_err() || dump.len() as u64 == 4 * LIMIT;
             for c in row.captures_iter(&String::from_utf8_lossy(&dump)) {
                 add(&c[1], &mut out);
             }
@@ -222,81 +243,149 @@ fn pnpm(tar: impl Read) -> Option<Modules> {
 
 /// The packages installed in `node_modules` directories, as Bun and others
 /// leave them.
-fn node_modules(dir: &Path) -> Modules {
-    fn package(p: &Path, out: &mut Modules) {
+struct Installed<'a> {
+    within: &'a Path,
+    /// The directory with all of them, without links.
+    top: PathBuf,
+    out: Modules,
+}
+
+impl Installed<'_> {
+    fn package(&mut self, p: &Path) {
         if !is_real_dir(p) {
+            // A link to another package here is the same one again, and one
+            // to a place here without any is to a part of the project.
+            let own = match p.canonicalize() {
+                Ok(r) => r.starts_with(&self.top),
+                Err(_) => self.leads_here(p),
+            };
+            self.out.partial |= p.is_symlink() && !own;
             return;
         }
-        if let Ok(t) = std::fs::read_to_string(p.join("package.json")) {
+        if p.join("package.json").symlink_metadata().is_ok() {
+            let t = text(&p.join("package.json"), self.within).unwrap_or_default();
             let v: Value = serde_json::from_str(&t).unwrap_or_default();
             let of = |k: &str| v[k].as_str().unwrap_or("");
-            out.add("npm", of("name"), of("version"));
+            self.out.add("npm", of("name"), of("version"));
+            self.directory(&p.join("node_modules"));
+        } else if !self.find(p) {
+            self.out.partial = true;
         }
-        installed(&p.join("node_modules"), out);
     }
-    fn installed(dir: &Path, out: &mut Modules) {
+
+    /// Whether the link `p`, whose target is missing, leads to a place in
+    /// this directory that is not below a `node_modules`.
+    fn leads_here(&self, p: &Path) -> bool {
+        let Ok(to) = p.read_link() else {
+            return false;
+        };
+        let Some(Ok(mut at)) = p.parent().map(Path::canonicalize) else {
+            return false;
+        };
+        for c in to.components() {
+            match c {
+                Component::ParentDir => drop(at.pop()),
+                Component::Normal(n) => at.push(n),
+                Component::CurDir => {}
+                _ => return false,
+            }
+        }
+        let rest = at.strip_prefix(&self.top);
+        rest.is_ok_and(|r| !r.iter().any(|d| d == "node_modules"))
+    }
+
+    /// The packages in `dir`, a `node_modules`.
+    fn directory(&mut self, dir: &Path) {
         for (name, p) in entries(dir) {
             if name == ".bun" || name == ".pnpm" {
-                for (_, p) in entries(&p) {
-                    installed(&p.join("node_modules"), out);
+                for (name, p) in entries(&p) {
+                    match name.as_str() {
+                        "node_modules" => self.directory(&p),
+                        _ => self.directory(&p.join("node_modules")),
+                    }
                 }
             } else if name.starts_with('@') {
-                entries(&p).iter().for_each(|(_, p)| package(p, out));
+                entries(&p).iter().for_each(|(_, p)| self.package(p));
             } else if !name.starts_with('.') {
-                package(&p, out);
+                self.package(&p);
             }
         }
     }
-    fn find(dir: &Path, out: &mut Modules) -> bool {
+
+    /// The `node_modules` directories below `dir`, and whether there are any.
+    fn find(&mut self, dir: &Path) -> bool {
         let mut any = false;
         for (name, p) in entries(dir).into_iter().filter(|(_, p)| is_real_dir(p)) {
             if name == "node_modules" {
-                installed(&p, out);
+                self.directory(&p);
                 any = true;
             } else {
-                any |= find(&p, out);
+                any |= self.find(&p);
             }
         }
         any
     }
-    let mut out = Modules::default();
-    // The directory can be one itself, whose packages have some inside.
-    let itself = entries(dir).iter().any(|(n, p)| {
-        n != "node_modules"
-            && p.join("package.json").is_file()
-            && !dir.join("node_modules").exists()
-            || n.starts_with('@')
-    });
-    if itself || !find(dir, &mut out) {
-        out = Modules::default();
-        installed(dir, &mut out);
+}
+
+fn node_modules(dir: &Path, within: &Path) -> Modules {
+    let mut i = Installed {
+        within,
+        top: dir.canonicalize().unwrap_or_default(),
+        out: Modules::default(),
+    };
+    // The directory can be one itself: it has scopes or the links to
+    // programs, or a package without modules of its own.
+    let sign = |(n, p): &(String, PathBuf)| {
+        let alone = p.join("package.json").is_file() && !p.join("node_modules").exists();
+        n.starts_with('@') || n == ".bin" || alone
+    };
+    let itself = dir.ends_with("node_modules")
+        || !dir.join("node_modules").exists() && entries(dir).iter().any(sign);
+    if itself || !i.find(dir) {
+        i.directory(dir);
     }
-    out
+    i.out
 }
 
 /// The artifacts of a Maven repository, and those that Gradle downloaded,
 /// by their addresses: `…/group/artifact/version/artifact-version.jar`.
 /// Those with only a description are the parents of others.
-fn maven(dir: &Path) -> Modules {
+fn maven(dir: &Path, within: &Path) -> Modules {
+    // Descriptions, and what the package managers note.
+    const ABOUT: &[&str] = &[
+        "pom",
+        "module",
+        "xml",
+        "asc",
+        "sha1",
+        "sha256",
+        "sha512",
+        "md5",
+        "toml",
+        "properties",
+        "repositories",
+        "lastUpdated",
+        "lock",
+    ];
     let mut out = Modules::default();
     let mut todo = vec![(dir.to_path_buf(), Vec::new())];
     while let Some((d, at)) = todo.pop() {
         for (name, p) in entries(&d) {
             if is_real_dir(&p) {
-                let at = [at.clone(), vec![name]].concat();
-                todo.push((p, at));
+                if name != ".locks" {
+                    let at = [at.clone(), vec![name]].concat();
+                    todo.push((p, at));
+                }
                 continue;
             }
-            let Some((stem, ext)) = name.rsplit_once('.') else {
-                continue;
-            };
+            let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
             let extra = ["-sources", "-javadoc"].iter().any(|e| stem.ends_with(e));
-            if extra || !matches!(ext, "jar" | "aar" | "war" | "klib") {
+            if extra || ABOUT.contains(&ext) {
                 continue;
             }
             match at.as_slice() {
                 [before @ .., artifact, version] if name.starts_with(&format!("{artifact}-")) => {
-                    let group = group(before, &d, artifact, version);
+                    let group = group(before, &d, artifact, version, within);
                     match group.is_empty() {
                         true => out.partial = true,
                         false => out.add("maven", &format!("{group}/{artifact}"), version),
@@ -311,13 +400,15 @@ fn maven(dir: &Path) -> Modules {
 
 /// The group of an artifact in `dir`, below the directories `before`. The
 /// address of a repository can have directories of its own.
-fn group(before: &[String], dir: &Path, artifact: &str, version: &str) -> String {
+fn group(before: &[String], dir: &Path, artifact: &str, version: &str, within: &Path) -> String {
     static GROUP: OnceLock<Regex> = OnceLock::new();
     if let Some(i) = before.iter().position(|d| d == ".m2") {
-        return before[i + 1..].join(".");
+        let path = &before[i + 1..];
+        let path = path.strip_prefix(&["repository".to_string()]);
+        return path.unwrap_or(&before[i + 1..]).join(".");
     }
     // The description names it, or that of its parent, which is often the same.
-    let pom = std::fs::read_to_string(dir.join(format!("{artifact}-{version}.pom")));
+    let pom = text(&dir.join(format!("{artifact}-{version}.pom")), within);
     let re = regex(&GROUP, r"<groupId>\s*([^<\s]+)\s*</groupId>");
     let whole = format!(".{}", before.join("."));
     let named = pom.as_deref().unwrap_or("");
@@ -327,7 +418,10 @@ fn group(before: &[String], dir: &Path, artifact: &str, version: &str) -> String
         return g;
     }
     // `https/host/…`
-    let path = before.get(2..).unwrap_or(&[]);
+    let path = match before {
+        [scheme, _, path @ ..] if scheme == "https" || scheme == "http" => path,
+        _ => before,
+    };
     let root = |names: &[&str]| path.iter().position(|d| names.contains(&d.as_str()));
     let start = root(&["maven2", "m2"]).or_else(|| {
         let all = ["maven", "releases", "snapshots", "public", "repository"];
@@ -354,21 +448,25 @@ fn composer(text: &str) -> Option<Modules> {
 
 /// The packages that Mix downloaded, each in a directory. Those of Hex have
 /// its metadata, and others only what they say of themselves.
-fn mix(dir: &Path) -> Modules {
+fn mix(dir: &Path, within: &Path) -> Modules {
     static HEX: OnceLock<Regex> = OnceLock::new();
     static OWN: OnceLock<Regex> = OnceLock::new();
     let hex = regex(&HEX, r#"(?m)^\{<<"(name|version)">>,\s*<<"([^"]+)">>\}\."#);
     let own = regex(&OWN, r#"(?m)(?:^\s*@version\s+|\bversion:\s*)"([^"]+)""#);
     let mut out = Modules::default();
-    for (name, p) in entries(dir).into_iter().filter(|(_, p)| is_real_dir(p)) {
-        if let Ok(t) = std::fs::read_to_string(p.join("hex_metadata.config")) {
+    for (name, p) in entries(dir) {
+        if !is_real_dir(&p) {
+            out.partial |= p.is_dir() || p.is_symlink();
+            continue;
+        }
+        if let Some(t) = text(&p.join("hex_metadata.config"), within) {
             let of = |k: &str| {
                 let c = hex.captures_iter(&t).find(|c| &c[1] == k);
                 c.map_or(String::new(), |c| c[2].to_string())
             };
             out.add("hex", &of("name"), &of("version"));
         } else {
-            let t = std::fs::read_to_string(p.join("mix.exs")).unwrap_or_default();
+            let t = text(&p.join("mix.exs"), within).unwrap_or_default();
             let version = own.captures(&t).map_or(String::new(), |c| c[1].to_string());
             out.add("generic", &name, &version);
         }
@@ -378,7 +476,7 @@ fn mix(dir: &Path) -> Modules {
 
 /// The packages in a cache of Zig, whose names have the version and the
 /// hash. Older ones have only the hash, and a description inside.
-fn zig(dir: &Path) -> Modules {
+fn zig(dir: &Path, within: &Path) -> Modules {
     static NAME: OnceLock<Regex> = OnceLock::new();
     static ZON: OnceLock<Regex> = OnceLock::new();
     let named = regex(&NAME, r"^(.+)-(\d+\.\d+\.\d+.*)-[A-Za-z0-9_-]{44}$");
@@ -393,7 +491,7 @@ fn zig(dir: &Path) -> Modules {
             out.add("generic", &c[1], &c[2]);
             continue;
         }
-        let t = std::fs::read_to_string(p.join("build.zig.zon")).unwrap_or_default();
+        let t = text(&p.join("build.zig.zon"), within).unwrap_or_default();
         let of = |k: &str| {
             let c = zon.captures_iter(&t).find(|c| &c[1] == k);
             c.map_or(String::new(), |c| c[2].to_string())
@@ -558,7 +656,11 @@ mod tests {
                 .collect();
             let at: Vec<_> = at.iter().map(|(f, t)| (f.as_str(), *t)).collect();
             let d = Dir::new(name, &at);
-            assert_eq!(list(&read(&d.0, "node_modules").unwrap()), want, "{name}");
+            assert_eq!(
+                list(&read(&d.0, "node_modules", &d.0).unwrap()),
+                want,
+                "{name}"
+            );
         }
     }
 
@@ -572,7 +674,7 @@ mod tests {
                 (".m2/org/x/parent/1/parent-1.pom", ""),
             ],
         );
-        let m = read(&d.0, "fetchedMavenDeps").unwrap();
+        let m = read(&d.0, "fetchedMavenDeps", &d.0).unwrap();
         assert_eq!(
             (list(&m), m.partial),
             (vec!["pkg:maven/org.x/lib@1.0".into()], false)
@@ -592,7 +694,7 @@ mod tests {
                 ),
             ],
         );
-        let m = read(&d.0, "mitmCache").unwrap();
+        let m = read(&d.0, "mitmCache", &d.0).unwrap();
         let want = [
             "pkg:maven/com.github.y/z@1",
             "pkg:maven/org.apache.maven/core@3",
@@ -603,14 +705,69 @@ mod tests {
             (want.map(String::from).to_vec(), false)
         );
         let d = Dir::new("ivy", &[("https/h.org/tool.jar", "")]);
-        assert!(read(&d.0, "mitmCache").unwrap().partial);
+        assert!(read(&d.0, "mitmCache", &d.0).unwrap().partial);
+    }
+
+    #[test]
+    fn what_cannot_be_listed_is_a_gap() {
+        let p = r#"{ "name": "a", "version": "1" }"#;
+        let of = |name: &str, attr: &str, files: &[(&str, &str)]| {
+            let d = Dir::new(name, files);
+            let m = read(&d.0, attr, &d.0).unwrap();
+            (list(&m), m.partial)
+        };
+        let a = || vec!["pkg:npm/a@1".to_string()];
+        let files = [
+            ("node_modules/a/package.json", p),
+            ("node_modules/b/x.js", ""),
+        ];
+        assert_eq!(of("empty", "node_modules", &files), (a(), true));
+        // The package and its parts, each with modules.
+        let files = [
+            ("app/package.json", "{}"),
+            ("app/node_modules/a/package.json", p),
+            (
+                "packages/ui/node_modules/b/package.json",
+                &p.replace('a', "b").replace("nbme", "name"),
+            ),
+        ];
+        let both = vec!["pkg:npm/a@1".to_string(), "pkg:npm/b@1".to_string()];
+        assert_eq!(of("parts", "node_modules", &files), (both, false));
+        // Links inside are packages that are listed, others are not.
+        let d = Dir::new("links", &[("node_modules/a/package.json", p)]);
+        let link = |to: &str, name: &str| {
+            std::os::unix::fs::symlink(to, d.0.join("node_modules").join(name)).unwrap();
+        };
+        link("a", "same");
+        assert!(!read(&d.0, "node_modules", &d.0).unwrap().partial);
+        link("../packages/own", "own");
+        assert!(!read(&d.0, "node_modules", &d.0).unwrap().partial);
+        link("../node_modules/lost", "lost");
+        assert!(read(&d.0, "node_modules", &d.0).unwrap().partial);
+        std::fs::remove_file(d.0.join("node_modules/lost")).unwrap();
+        link("/", "other");
+        assert!(read(&d.0, "node_modules", &d.0).unwrap().partial);
+        // Files of devices and outside the store are not read.
+        let d = Dir::new("device", &[("x", "")]);
+        std::os::unix::fs::symlink("/dev/zero", d.0.join("yarn.lock")).unwrap();
+        assert_eq!(read(&d.0, "offlineCache", &d.0), None);
+        // Programs and archives are artifacts as well.
+        let files = [
+            (".m2/repository/org/x/protoc/3/protoc-3-linux.exe", ""),
+            (".m2/repository/org/x/protoc/3/_remote.repositories", ""),
+        ];
+        let protoc = vec!["pkg:maven/org.x/protoc@3".to_string()];
+        assert_eq!(of("exe", "fetchedMavenDeps", &files), (protoc, false));
+        let files = [("org/x/lib/3/lib-3.jar", ""), ("tool.zip", "")];
+        let lib = vec!["pkg:maven/org.x/lib@3".to_string()];
+        assert_eq!(of("plain", "mvnDeps", &files), (lib, true));
     }
 
     #[test]
     fn others() {
         let lock = r#"{ "packages": [{ "name": "psr/log", "version": "3.0.2" }], "packages-dev": [{ "name": "x/y", "version": "1" }] }"#;
         let d = Dir::new("php", &[("composer.lock", lock)]);
-        let m = read(&d.0, "composerVendor").unwrap();
+        let m = read(&d.0, "composerVendor", &d.0).unwrap();
         assert_eq!(list(&m), ["pkg:composer/psr/log@3.0.2"]);
         let all = r#"{ "packages": [{ "name": "x/y", "version": "1" }], "dev": true }"#;
         let files = [
@@ -618,7 +775,7 @@ mod tests {
             ("vendor/composer/installed.json", all),
         ];
         let d = Dir::new("installed", &files);
-        let m = read(&d.0, "composerVendor").unwrap();
+        let m = read(&d.0, "composerVendor", &d.0).unwrap();
         assert_eq!(list(&m), ["pkg:composer/x/y@1"]);
 
         let hex = "{<<\"name\">>,<<\"jason\">>}.\n{<<\"version\">>,<<\"1.4.4\">>}.\n{<<\"requirements\">>,\n [[{<<\"name\">>,<<\"decimal\">>}]]}.\n";
@@ -630,7 +787,7 @@ mod tests {
                 ("none/README", ""),
             ],
         );
-        let m = read(&d.0, "mixFodDeps").unwrap();
+        let m = read(&d.0, "mixFodDeps", &d.0).unwrap();
         assert_eq!(list(&m), ["pkg:generic/fork@0.3.0", "pkg:hex/jason@1.4.4"]);
         assert!(m.partial);
 
@@ -651,7 +808,7 @@ mod tests {
                 ),
             ],
         );
-        let m = read(&d.0, "zigDeps").unwrap();
+        let m = read(&d.0, "zigDeps", &d.0).unwrap();
         let want = [
             "pkg:generic/clap@0.11.0",
             "pkg:generic/old@0.2.0",

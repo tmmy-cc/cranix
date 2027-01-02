@@ -247,21 +247,26 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
     if fetch_deps {
         let vendor = cranix_sbom::missing_vendor_drvs(&ev.store, &sbom);
         if !vendor.is_empty() {
-            match flake_cmd::realise(&ev, cli, &vendor) {
-                Ok(_) if build_time => {
-                    sbom = cranix_sbom::collect_build_time(&ev.store, &drv_paths, &meta, &opts)?
-                }
-                Ok(_) => {
-                    let roots: Vec<StorePath> = flake_cmd::realise(&ev, cli, &drvs)?
-                        .iter()
-                        .map(|p| ev.store.dir.parse(p))
-                        .collect::<Result<_, _>>()?;
-                    sbom = cranix_sbom::collect(&ev.store, &drv_paths, &roots, &meta, &opts)?
-                }
-                Err(e) => {
-                    cranix_fetchers::warn(format!("cannot fetch the vendored dependencies: {e}"))
+            if flake_cmd::realise(&ev, cli, &vendor).is_err() {
+                // One that fails does not keep the others from their lists.
+                for one in &vendor {
+                    if let Err(e) = flake_cmd::realise(&ev, cli, std::slice::from_ref(one)) {
+                        let d = ev.store.dir.print(&one.0);
+                        cranix_fetchers::warn(format!(
+                            "cannot fetch the vendored dependencies of '{d}': {e}"
+                        ));
+                    }
                 }
             }
+            sbom = if build_time {
+                cranix_sbom::collect_build_time(&ev.store, &drv_paths, &meta, &opts)?
+            } else {
+                let roots: Vec<StorePath> = flake_cmd::realise(&ev, cli, &drvs)?
+                    .iter()
+                    .map(|p| ev.store.dir.parse(p))
+                    .collect::<Result<_, _>>()?;
+                cranix_sbom::collect(&ev.store, &drv_paths, &roots, &meta, &opts)?
+            };
         }
     }
     if let Some(first) = sbom.unresolved.first() {

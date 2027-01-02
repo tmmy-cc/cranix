@@ -378,11 +378,18 @@ pub fn missing_vendor_drvs(store: &Store, sbom: &Sbom) -> Vec<(StorePath, String
         let Ok(drv) = store.read_derivation(&d) else {
             continue;
         };
-        let missing: Vec<String> = VENDORED
-            .iter()
-            .flat_map(|(attr, _)| patches::attr(&drv, attr))
-            .filter(|p| store.dir.parse(p).is_ok() && !store.resolve(p).exists())
-            .collect();
+        // The NuGet packages are known by their derivations.
+        let read = VENDORED.iter().filter(|(_, of)| *of != "nuget");
+        let mut missing: BTreeMap<StorePath, bool> = BTreeMap::new();
+        for (attr, _) in read {
+            for p in patches::attr(&drv, attr) {
+                if let Some((p, _)) = store.dir.to_store_path(&p)
+                    && !store.resolve(&store.dir.print(&p)).exists()
+                {
+                    *missing.entry(p).or_default() |= !installed(attr);
+                }
+            }
+        }
         if missing.is_empty() {
             continue;
         }
@@ -390,14 +397,21 @@ pub fn missing_vendor_drvs(store: &Store, sbom: &Sbom) -> Vec<(StorePath, String
             let Ok(id) = store.read_derivation(i) else {
                 continue;
             };
+            // An installation is fetched, but not built for a list.
             let named = id.outputs.iter().filter(|(_, o)| {
-                let p = o.path.as_ref().map(|x| store.dir.print(x));
-                p.is_some_and(|p| missing.contains(&p))
+                let any = o.path.as_ref().and_then(|p| missing.get(p));
+                any.is_some_and(|any| *any || id.is_fixed_output())
             });
             out.extend(named.map(|(name, _)| (i.clone(), name.clone())));
         }
     }
     out.into_iter().collect()
+}
+
+/// Whether the attribute names installed modules. Packages use these names
+/// for other things too.
+fn installed(attr: &str) -> bool {
+    matches!(attr, "node_modules" | "nodeModules")
 }
 
 /// The attributes with the vendored dependencies of a package, and the
@@ -429,10 +443,8 @@ const VENDORED: [(&str, &str); 19] = [
 fn vendored(store: &Store, drv: &Derivation) -> Vec<(&'static str, &'static str)> {
     let has = |(attr, _): &(&'static str, &'static str)| {
         let v = patches::attr(drv, attr);
-        // These are names that packages use for other things too.
-        let other = matches!(*attr, "node_modules" | "nodeModules");
-        match other {
-            true => v.iter().any(|p| store.dir.parse(p).is_ok()),
+        match installed(attr) {
+            true => v.iter().any(|p| store.dir.to_store_path(p).is_some()),
             false => !v.is_empty(),
         }
     };
@@ -454,23 +466,27 @@ fn vendored_modules(store: &Store, drv: &Derivation) -> (Vec<Embedded>, BTreeSet
     let (mut all, mut gaps) = (BTreeSet::new(), BTreeSet::new());
     for (attr, of) in vendored(store, drv) {
         let name = shown(attr);
-        let read = match of {
+        let mut lists = Vec::new();
+        match of {
             "cargo" | "golang" => continue,
-            "nuget" => Some(nuget(store, drv)).filter(|m| !m.found.is_empty()),
+            "nuget" => lists.push(Some(nuget(store, drv)).filter(|m| !m.found.is_empty())),
             _ => {
-                let paths = patches::attr(drv, attr);
-                let dir = paths.iter().find(|p| store.dir.parse(p).is_ok());
-                dir.and_then(|p| vendored::read(&store.resolve(p), attr))
+                for p in patches::attr(drv, attr) {
+                    lists.push(store.dir.to_store_path(&p).and_then(|(path, _)| {
+                        let path = store.readable_path(&path);
+                        vendored::read(&store.resolve(&p), attr, path.parent()?)
+                    }));
+                }
             }
-        };
-        let Some(read) = read else {
+        }
+        if lists.iter().all(Option::is_none) {
             gaps.insert(format!("the dependencies in {name} are not listed"));
             continue;
-        };
-        if read.partial {
+        }
+        if lists.iter().any(|l| l.as_ref().is_none_or(|m| m.partial)) {
             gaps.insert(format!("some of the dependencies in {name} are not listed"));
         }
-        all.extend(read.found);
+        all.extend(lists.into_iter().flatten().flat_map(|m| m.found));
     }
     (all.into_iter().collect(), gaps)
 }
@@ -495,42 +511,81 @@ fn modules(
 }
 
 /// The NuGet packages among the inputs of `drv`: downloads, packages
-/// unpacked from one, and directories of them.
+/// unpacked from one, directories of them, and projects that it refers to.
+/// A `buildInputs` without any can hold packages of which nothing tells.
 fn nuget(store: &Store, drv: &Derivation) -> vendored::Modules {
     let mut out = vendored::Modules::default();
-    let mut add = |name: &str| {
-        let of = vendored::nupkg(name);
-        out.found.extend(of.map(|(name, version)| Embedded {
-            ecosystem: "nuget",
-            name,
-            version,
-            checksum: None,
-            found_in: "derivation",
-        }));
-    };
-    let is = |d: &StorePath| d.name().ends_with(".nupkg.drv");
-    let inputs = |d: &StorePath| -> Vec<StorePath> {
-        let drv = store.read_derivation(d).ok();
-        drv.map_or(Vec::new(), |i| i.input_drvs.keys().cloned().collect())
-    };
+    let inputs = patches::attr(drv, "buildInputs");
     for d in drv.input_drvs.keys() {
-        if is(d) {
-            add(d.name().trim_end_matches(".drv"));
+        let Ok(i) = store.read_derivation(d) else {
+            out.partial = true;
             continue;
-        }
-        let farm = d.name().ends_with("-nuget-deps.drv");
-        for i in inputs(d) {
-            let below = if farm && !is(&i) {
-                inputs(&i)
-            } else {
-                Vec::new()
-            };
-            for i in below.iter().chain([&i]).filter(|i| is(i)) {
-                add(i.name().trim_end_matches(".drv"));
-            }
+        };
+        let named = i.outputs.values().any(|o| {
+            let p = o.path.as_ref().map(|p| store.dir.print(p));
+            p.is_some_and(|p| inputs.contains(&p))
+        });
+        if let Some(m) = nuget_of(store, &i, 0) {
+            out.found.extend(m.found);
+            out.partial |= m.partial;
+        } else if named {
+            out.partial = true;
         }
     }
     out
+}
+
+/// The NuGet packages that the output of `drv` holds, if it is known to
+/// hold some.
+fn nuget_of(store: &Store, drv: &Derivation, depth: usize) -> Option<vendored::Modules> {
+    let one = |name: &str, version: &str| {
+        let mut m = vendored::Modules::default();
+        m.add("nuget", name, version);
+        Some(m)
+    };
+    let of = |k: &str| patches::attr(drv, k).into_iter().next().unwrap_or_default();
+    if let Some(file) = drv.name.strip_suffix(".nupkg") {
+        // The name can end with a number as well.
+        let version = of("version");
+        let name = file.strip_suffix(&version);
+        let name = name.and_then(|n| n.strip_suffix('.'));
+        return match name.filter(|_| !version.is_empty()) {
+            Some(name) => one(name, &version),
+            None => vendored::nupkg(&drv.name).and_then(|(n, v)| one(&n, &v)),
+        };
+    }
+    // A project that is a package itself has those that it needs.
+    if !of("dotnetBuildType").is_empty() {
+        let mut m = nuget(store, drv);
+        m.add("nuget", &of("pname"), &of("version"));
+        return Some(m);
+    }
+    // The packages of an SDK are built from its source.
+    let hooks = patches::attr(drv, "nativeBuildInputs");
+    if hooks.iter().any(|h| h.ends_with("-nuget-package-hook")) {
+        return one(&of("pname"), &of("version"));
+    }
+    let farm = drv.name.ends_with("nuget-deps");
+    let (mut all, mut any) = (vendored::Modules::default(), false);
+    for d in drv.input_drvs.keys() {
+        let Ok(i) = store.read_derivation(d) else {
+            continue;
+        };
+        if i.name.ends_with(".nupkg") && !farm {
+            let (name, version) = (of("pname"), of("version"));
+            if !name.is_empty() && !version.is_empty() {
+                return one(&name, &version);
+            }
+        }
+        if (i.name.ends_with(".nupkg") || farm && depth < 4)
+            && let Some(m) = nuget_of(store, &i, depth + 1)
+        {
+            any = true;
+            all.partial |= m.partial;
+            all.found.extend(m.found);
+        }
+    }
+    any.then_some(all)
 }
 
 /// Why `c` may have dependencies that it does not list.
@@ -665,7 +720,8 @@ pub fn tar_gz_member(path: &Path, name: &str) -> Option<String> {
             return ControlFlow::Continue(());
         }
         let mut text = String::new();
-        found = body.read_to_string(&mut text).ok().map(|_| text);
+        let read = body.take(vendored::LIMIT).read_to_string(&mut text);
+        found = read.ok().map(|_| text);
         ControlFlow::Break(())
     });
     found
@@ -698,7 +754,7 @@ fn tar_members(
             // The long name of the next member, by GNU and by POSIX.
             kind @ (b'L' | b'x') => {
                 let mut text = Vec::new();
-                let _ = body.read_to_end(&mut text);
+                let _ = (&mut body).take(1 << 20).read_to_end(&mut text);
                 let text = String::from_utf8_lossy(&text);
                 let name = match kind {
                     b'L' => Some(text.trim_end_matches('\0')),

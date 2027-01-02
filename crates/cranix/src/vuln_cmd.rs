@@ -515,6 +515,13 @@ impl Scanner<'_> {
                 "warning: the vulnerability database lacks the records of the kernel developers; run 'cranix vuln-db update'"
             );
         }
+        let lacking = vuln::lacking_ecosystems(self.db, targets)?;
+        if !lacking.is_empty() {
+            eprintln!(
+                "warning: the vulnerability database has no advisories for {}; run 'cranix vuln-db update'",
+                lacking.join(", ")
+            );
+        }
         let mut scan = vuln::scan(self.db, targets, statements)?;
         let found = std::mem::take(&mut scan.findings);
         let known = found.iter().map(|f| (f.id.clone(), f.aliases.clone()));

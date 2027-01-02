@@ -368,44 +368,39 @@ fn osv_name(eco: &str, name: &str) -> String {
 /// for a pre-release come before the release. `31.1-jre` is 31.1, and
 /// `2.4.6-p3` follows 2.4.6.
 fn osv_version(eco: &str, v: &str) -> String {
-    const BEFORE: &[&str] = &[
-        "a",
-        "alpha",
-        "b",
-        "beta",
-        "m",
-        "milestone",
-        "rc",
-        "cr",
-        "snapshot",
-        "pre",
-        "preview",
-        "ea",
-        "dev",
-        "incubating",
-    ];
+    let before: &[&str] = match eco {
+        "Maven" => &["alpha", "beta", "milestone", "rc", "cr", "snapshot"],
+        "Packagist" => &["alpha", "beta", "rc", "dev"],
+        "NuGet" => &[],
+        _ => return v.to_string(),
+    };
     let release = release_part(v);
-    if release.is_empty() || !matches!(eco, "NuGet" | "Maven" | "Packagist") {
+    if release.is_empty() {
         return v.to_string();
     }
     let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
     let rest = v[release.len()..].split('+').next().unwrap_or("");
-    let mut release = release;
-    while let Some(r) = release.strip_suffix(".0") {
-        release = r;
+    // All have five numbers, so that what follows them compares last.
+    let mut release = release.to_string();
+    for _ in release.split('.').count()..5 {
+        release.push_str(".0");
     }
     let word = rest.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
     let end = word.find(|c: char| !c.is_ascii_alphabetic());
-    let word = word[..end.unwrap_or(word.len())].to_lowercase();
-    if eco == "NuGet" || word.is_empty() || BEFORE.contains(&word.as_str()) {
+    let (word, after) = word.split_at(end.unwrap_or(word.len()));
+    let word = word.to_lowercase();
+    // `b2` is a beta, and `1.0a` is not.
+    let short = matches!(word.as_str(), "a" | "b" | "m");
+    let short = short && after.starts_with(|c: char| c.is_ascii_digit());
+    if eco == "NuGet" || word.is_empty() || short || before.contains(&word.as_str()) {
         return format!("{release}{rest}");
     }
     let numbers = rest.split(|c: char| !c.is_ascii_digit());
-    let numbers: Vec<&str> = numbers.filter(|n| !n.is_empty()).collect();
-    match numbers.is_empty() {
-        true => release.to_string(),
-        false => format!("{release}.0.{}", numbers.join(".")),
+    for n in numbers.filter(|n| !n.is_empty()) {
+        release.push('.');
+        release.push_str(n);
     }
+    release
 }
 
 fn pypi_normalize(n: &str) -> String {
@@ -1091,6 +1086,19 @@ impl Db {
 
     /// What is known of `key`, in the order of the published data. Each
     /// entry has the fields of the advisory and of what it affects.
+    /// Whether it has advisories for the packages of an ecosystem.
+    fn has_ecosystem(&self, eco: &str) -> Result<bool> {
+        // `0` comes after `/`.
+        let (from, to) = (format!("osv:{eco}/"), format!("osv:{eco}0"));
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM affected WHERE key >= ? AND key < ?)",
+                [from, to],
+                |r| r.get(0),
+            )
+            .map_err(|e| unusable(&self.path, e))
+    }
+
     fn entries(&self, key: &str) -> Result<Vec<Value>> {
         let mut q = self
             .db
@@ -1567,6 +1575,19 @@ fn in_ecosystem(t: &Target) -> bool {
     t.purls.iter().any(|p| {
         parse_purl(p).is_some_and(|(ty, _, v)| v.is_some() && osv_ecosystem(&ty).is_some())
     })
+}
+
+/// The ecosystems of packages in `targets` for which `db` has no advisory.
+pub fn lacking_ecosystems(db: &Db, targets: &[Target]) -> Result<Vec<&'static str>> {
+    let purls = targets.iter().flat_map(|t| &t.purls);
+    let named = purls.filter_map(|p| osv_ecosystem(&parse_purl(p)?.0));
+    let mut out = Vec::new();
+    for eco in named.collect::<BTreeSet<_>>() {
+        if !db.has_ecosystem(eco)? {
+            out.push(eco);
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `targets` have a kernel and `db` has no records of its
@@ -2155,7 +2176,12 @@ mod tests {
         assert_eq!(order("Maven", "31.1-jre", "31.1"), Equal);
         assert_eq!(order("Maven", "4.1.100.Final", "4.1.100"), Equal);
         assert_eq!(order("Maven", "9.4.51.v20230217", "9.4.52.v20230823"), Less);
+        assert_eq!(order("Maven", "9.0.0.v20130308", "9.0.7"), Less);
+        assert_eq!(order("Maven", "7.0.0.jre8", "7.0.1"), Less);
+        assert_eq!(order("Packagist", "2.0.0-p5", "2.0.3"), Less);
+        assert_eq!(order("Maven", "0.17.0-incubating", "0.17.0"), Equal);
         assert_eq!(order("Maven", "2.0-beta9", "2.0"), Less);
+        assert_eq!(order("Maven", "2.0-b9", "2.0"), Less);
         assert_eq!(order("Maven", "1.0", "1.0.0"), Equal);
         assert_eq!(order("NuGet", "8.0.0-ci.1", "8.0"), Less);
         assert_eq!(order("NuGet", "8.0.1+abc", "8.0.1"), Equal);

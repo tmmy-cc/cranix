@@ -437,7 +437,8 @@ store, the references come from a scan for the hashes of the build graph.
   and Zig. They are fetched when missing (`--no-fetch-deps` keeps to
   what is in the store), and listed below the package as nested
   components with `cranix:found-in`. Packages that a lock file of npm or
-  Composer marks as only for development are left out. The other package
+  Composer marks as only for development are left out, unless Composer
+  installed them. The other package
   managers do not mark them, so that their lists also have tools of the build,
   such as the plugins of Maven.
 * `--scan-binaries` also reads ELF and Mach-O files: the module list of Go
