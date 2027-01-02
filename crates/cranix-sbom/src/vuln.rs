@@ -1084,8 +1084,6 @@ impl Db {
         Ok(())
     }
 
-    /// What is known of `key`, in the order of the published data. Each
-    /// entry has the fields of the advisory and of what it affects.
     /// Whether it has advisories for the packages of an ecosystem.
     fn has_ecosystem(&self, eco: &str) -> Result<bool> {
         // `0` comes after `/`.
@@ -1099,6 +1097,8 @@ impl Db {
             .map_err(|e| unusable(&self.path, e))
     }
 
+    /// What is known of `key`, in the order of the published data. Each
+    /// entry has the fields of the advisory and of what it affects.
     fn entries(&self, key: &str) -> Result<Vec<Value>> {
         let mut q = self
             .db

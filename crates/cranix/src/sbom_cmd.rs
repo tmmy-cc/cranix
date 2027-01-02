@@ -247,16 +247,13 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
     if fetch_deps {
         let vendor = cranix_sbom::missing_vendor_drvs(&ev.store, &sbom);
         if !vendor.is_empty() {
-            if flake_cmd::realise(&ev, cli, &vendor).is_err() {
-                // One that fails does not keep the others from their lists.
-                for one in &vendor {
-                    if let Err(e) = flake_cmd::realise(&ev, cli, std::slice::from_ref(one)) {
-                        let d = ev.store.dir.print(&one.0);
-                        cranix_fetchers::warn(format!(
-                            "cannot fetch the vendored dependencies of '{d}': {e}"
-                        ));
-                    }
-                }
+            // One that fails does not keep the others from their lists.
+            let mut keep = crate::build_options(cli);
+            keep.own_results = true;
+            keep.keep_going = true;
+            if let Err(e) = flake_cmd::realise_opt(&ev, cli, &vendor, true, keep) {
+                cranix_store::failure::clear();
+                cranix_fetchers::warn(format!("cannot fetch all vendored dependencies: {e}"));
             }
             sbom = if build_time {
                 cranix_sbom::collect_build_time(&ev.store, &drv_paths, &meta, &opts)?

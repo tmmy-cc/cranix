@@ -250,13 +250,20 @@ struct Installed<'a> {
     out: Modules,
 }
 
+/// The directories in a `node_modules` with the packages that links in it
+/// lead to, by Bun, pnpm, and npm and Yarn.
+const STORES: [&str; 3] = [".bun", ".pnpm", ".store"];
+
 impl Installed<'_> {
     fn package(&mut self, p: &Path) {
         if !is_real_dir(p) {
             // A link to another package here is the same one again, and one
             // to a place here without any is to a part of the project.
             let own = match p.canonicalize() {
-                Ok(r) => r.starts_with(&self.top),
+                Ok(r) => r.strip_prefix(&self.top).is_ok_and(|r| {
+                    let hidden = |n: &str| n.starts_with('.') && !STORES.contains(&n);
+                    !r.iter().any(|n| hidden(&n.to_string_lossy()))
+                }),
                 Err(_) => self.leads_here(p),
             };
             self.out.partial |= p.is_symlink() && !own;
@@ -297,11 +304,16 @@ impl Installed<'_> {
     /// The packages in `dir`, a `node_modules`.
     fn directory(&mut self, dir: &Path) {
         for (name, p) in entries(dir) {
-            if name == ".bun" || name == ".pnpm" {
+            if STORES.contains(&name.as_str()) {
                 for (name, p) in entries(&p) {
-                    match name.as_str() {
-                        "node_modules" => self.directory(&p),
-                        _ => self.directory(&p.join("node_modules")),
+                    // Yarn has the package itself there.
+                    let one = p.join("package");
+                    if name == "node_modules" {
+                        self.directory(&p);
+                    } else if is_real_dir(&one) {
+                        self.package(&one);
+                    } else {
+                        self.directory(&p.join("node_modules"));
                     }
                 }
             } else if name.starts_with('@') {
@@ -747,6 +759,29 @@ mod tests {
         std::fs::remove_file(d.0.join("node_modules/lost")).unwrap();
         link("/", "other");
         assert!(read(&d.0, "node_modules", &d.0).unwrap().partial);
+        // Others keep the packages in a directory of their own.
+        for (name, at, partial) in [
+            ("npm", ".store/a@1/node_modules/a", false),
+            ("yarn", ".store/a-npm-1/package", false),
+            ("unknown", ".cache/a", true),
+        ] {
+            let file = format!("node_modules/{at}/package.json");
+            let d = Dir::new(
+                name,
+                &[
+                    (&file, p),
+                    (
+                        "node_modules/c/package.json",
+                        r#"{ "name": "c", "version": "1" }"#,
+                    ),
+                ],
+            );
+            let link = d.0.join("node_modules/a");
+            std::os::unix::fs::symlink(at, link).unwrap();
+            let m = read(&d.0, "node_modules", &d.0).unwrap();
+            let of_a = list(&m).contains(&a()[0]);
+            assert_eq!((of_a, m.partial), (!partial, partial), "{name}");
+        }
         // Files of devices and outside the store are not read.
         let d = Dir::new("device", &[("x", "")]);
         std::os::unix::fs::symlink("/dev/zero", d.0.join("yarn.lock")).unwrap();

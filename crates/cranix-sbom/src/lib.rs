@@ -515,24 +515,32 @@ fn modules(
 /// A `buildInputs` without any can hold packages of which nothing tells.
 fn nuget(store: &Store, drv: &Derivation) -> vendored::Modules {
     let mut out = vendored::Modules::default();
-    let inputs = patches::attr(drv, "buildInputs");
+    let mut unknown: BTreeSet<String> = patches::attr(drv, "buildInputs").into_iter().collect();
     for d in drv.input_drvs.keys() {
         let Ok(i) = store.read_derivation(d) else {
             out.partial = true;
             continue;
         };
-        let named = i.outputs.values().any(|o| {
-            let p = o.path.as_ref().map(|p| store.dir.print(p));
-            p.is_some_and(|p| inputs.contains(&p))
-        });
+        let paths = printed_outputs(store, &i);
+        let named = paths.iter().any(|p| unknown.contains(p));
+        // A project among the other inputs is a tool of the build.
+        if !named && !patches::attr(&i, "dotnetBuildType").is_empty() {
+            continue;
+        }
         if let Some(m) = nuget_of(store, &i, 0) {
             out.found.extend(m.found);
             out.partial |= m.partial;
-        } else if named {
-            out.partial = true;
+            unknown.retain(|p| !paths.contains(p));
         }
     }
+    out.partial |= !unknown.is_empty();
     out
+}
+
+/// The paths of the outputs of `drv`.
+fn printed_outputs(store: &Store, drv: &Derivation) -> Vec<String> {
+    let paths = drv.outputs.values().filter_map(|o| o.path.as_ref());
+    paths.map(|p| store.dir.print(p)).collect()
 }
 
 /// The NuGet packages that the output of `drv` holds, if it is known to
@@ -567,6 +575,11 @@ fn nuget_of(store: &Store, drv: &Derivation, depth: usize) -> Option<vendored::M
     }
     let farm = drv.name.ends_with("nuget-deps");
     let (mut all, mut any) = (vendored::Modules::default(), false);
+    // What a directory is made of.
+    let mut unknown: BTreeSet<String> = match farm {
+        true => patches::attr(drv, "paths").into_iter().collect(),
+        false => BTreeSet::new(),
+    };
     for d in drv.input_drvs.keys() {
         let Ok(i) = store.read_derivation(d) else {
             continue;
@@ -583,8 +596,11 @@ fn nuget_of(store: &Store, drv: &Derivation, depth: usize) -> Option<vendored::M
             any = true;
             all.partial |= m.partial;
             all.found.extend(m.found);
+            let paths = printed_outputs(store, &i);
+            unknown.retain(|p| !paths.contains(p));
         }
     }
+    all.partial |= !unknown.is_empty();
     any.then_some(all)
 }
 

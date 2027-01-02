@@ -454,6 +454,10 @@ in [
   })
   (pkg "two" { npmDeps = [ npm other ]; })
   (pkg "bundled" { node_modules = "${modules}/node_modules"; })
+  (pkg "tooled" {
+    dotnetBuildType = "Release"; buildInputs = [ sdk ];
+    nativeBuildInputs = [ (pkg "tool" { dotnetBuildType = "Release"; buildInputs = [ farm ]; }) ];
+  })
   (pkg "mixed" { dotnetBuildType = "Release"; buildInputs = [ farm sdk other ]; })
   (pkg "zigged" { zigDeps = zig; })
   (pkg "net" { dotnetBuildType = "Release"; buildInputs = [ farm sdk ]; })
@@ -495,6 +499,7 @@ in [
         assert_eq!(parts("two"), (vec!["pkg:npm/%40s/a@1.2.3".into()], why));
         let why = gap("the dependencies in node_modules are not listed");
         assert_eq!(parts("bundled"), (vec![], why));
+        assert_eq!(parts("tooled"), listed(&["pkg:nuget/Sdk.Ref@8.0.1"]));
         let why = gap("some of the dependencies in nugetDeps are not listed");
         assert_eq!(parts("mixed"), (net.map(String::from).to_vec(), why));
     }
