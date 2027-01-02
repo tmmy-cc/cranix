@@ -374,6 +374,18 @@ in [ node rust go helper ]
     let built = env.sbom(&["--build-time", "--no-fetch-deps"]);
     let kept = names(&built["components"]);
     assert_eq!(kept, ["@scope/node", "My_Tool", "go", "rust"]);
+
+    // The npm modules of a package are not listed, and the BSI profile says
+    // so, where the crates of another are complete.
+    let doc = env.sbom(&["--profile", "bsi", "--creator", "sbom@example.org"]);
+    let of = |aggregate: &str| {
+        let all = doc["compositions"].as_array().unwrap();
+        let of = all.iter().find(|c| c["aggregate"] == aggregate);
+        of.map(|c| c["dependencies"].to_string())
+            .unwrap_or_default()
+    };
+    assert!(of("incomplete").contains("-node-2.0.drv"), "{doc:#}");
+    assert!(of("complete").contains("-rust-3.0.drv"), "{doc:#}");
 }
 
 /// A package that only arranges the outputs of another of its name anew

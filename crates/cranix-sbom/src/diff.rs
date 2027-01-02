@@ -138,7 +138,7 @@ impl Side<'_> {
             return Some(Why::NotCompiled(d.not_compiled.iter().cloned().collect()));
         }
         let mut cleared = self.scan.cleared.iter();
-        if let Some(c) = cleared.find(|c| name.starts_with("linux") && is(&c.id, &[])) {
+        if let Some(c) = cleared.find(|c| c.name == name && is(&c.id, &[])) {
             return Some(Why::Stable(c.fixed.clone()));
         }
         let mut others = self.scan.others.iter();
@@ -646,6 +646,43 @@ mod tests {
             routines: Default::default(),
             fixes: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_kernel_of_another_name_has_the_fix_of_its_series() {
+        let manifest = json!({
+            "predicateType": crate::cra::PREDICATE_TYPE,
+            "subject": [],
+            "predicate": {
+                "version": 1, "product": "p", "productVersion": "1",
+                "released": "2026-12-30T00:00:00Z",
+            },
+        });
+        let release = Release::parse("", manifest.to_string().as_bytes()).unwrap();
+        let side = Side {
+            release: &release,
+            root: String::new(),
+            targets: vec![target("linux-rpi", "6.12.50", &[])],
+            statements: Vec::new(),
+            findings: Vec::new(),
+            found: Vec::new(),
+            assessed: BTreeMap::new(),
+            dismissed: Vec::new(),
+            scan: Scan {
+                cleared: vec![crate::vuln::Cleared {
+                    id: "CVE-1".into(),
+                    name: "linux-rpi".into(),
+                    version: "6.12.50".into(),
+                    fixed: "6.12.40".into(),
+                }],
+                ..Default::default()
+            },
+        };
+        let ids = BTreeSet::from(["CVE-1".to_string()]);
+        let why = side.closed_by_scan(&ids, "linux-rpi");
+        assert!(matches!(why, Some(Why::Stable(v)) if v == "6.12.40"));
+        assert!(side.closed_by_scan(&ids, "linux-firmware").is_none());
+        assert_eq!(crate::advisory::named("CVE-1", &[side]), ["linux-rpi"]);
     }
 
     #[test]

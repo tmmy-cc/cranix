@@ -97,6 +97,13 @@ struct Case<'a> {
     finding: Option<&'a Finding>,
 }
 
+/// The names of the components that an advisory for `id` judges.
+#[cfg(test)]
+pub(crate) fn named(id: &str, sides: &[Side]) -> Vec<String> {
+    let case = Case::new(id, sides);
+    case.components.keys().map(|n| n.to_string()).collect()
+}
+
 impl<'a> Case<'a> {
     fn new(id: &str, sides: &'a [Side<'a>]) -> Case<'a> {
         let ids = names(id, sides);
@@ -124,8 +131,8 @@ impl<'a> Case<'a> {
             for p in s.scan.patched.iter().filter(|p| is(&p.id, &p.aliases)) {
                 components.entry(&p.name).or_default();
             }
-            if s.scan.cleared.iter().any(|c| ids.contains(&c.id)) {
-                components.entry("linux").or_default();
+            for c in s.scan.cleared.iter().filter(|c| ids.contains(&c.id)) {
+                components.entry(&c.name).or_default();
             }
             if s.assessed.iter().any(|(i, a)| is(i, a)) {
                 for t in &s.targets {

@@ -1309,6 +1309,8 @@ pub struct Other {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cleared {
     pub id: String,
+    /// The name of the component that is the kernel.
+    pub name: String,
     pub version: String,
     /// The version of the series that has the fix.
     pub fixed: String,
@@ -1741,6 +1743,7 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
                     {
                         cleared.insert(Cleared {
                             id: id.to_string(),
+                            name: t.name.clone(),
                             version: release.to_string(),
                             fixed,
                         });
@@ -2004,6 +2007,7 @@ pub fn report(
         "suppressed": suppressed,
         "fixedInSeries": scan.cleared.iter().map(|c| json!({
             "id": c.id,
+            "name": c.name,
             "version": c.version,
             "fixed": c.fixed,
             "source": KERNEL,

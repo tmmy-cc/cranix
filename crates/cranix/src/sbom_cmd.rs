@@ -286,6 +286,15 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
         };
         write_json(&bsi::patches_vex(&sbom, now()), &vex)?;
     }
+    if creator.is_some() {
+        let lost = bsi::lost_cves(&sbom);
+        if !lost.is_empty() {
+            let lost = lost.into_iter().collect::<Vec<_>>().join(", ");
+            cranix_fetchers::warn(format!(
+                "the profile leaves out that patches of merged documents fix {lost}, which scans will report; --write-vex has them"
+            ));
+        }
+    }
     match creator {
         Some(c) => write_cyclonedx(bsi::document(&ev.store, &sbom, &c, now())?, &out),
         None => write(&sbom, &out),

@@ -68,6 +68,10 @@ pub(crate) const CVES_LEFT_OUT: &str = "cranix:patch-cves-left-out";
 /// The property with the address and the name of a downloaded patch.
 pub(crate) const PATCH_NAME: &str = "cranix:patch-name";
 
+/// The property with the address of a patch that fixes none of the CVEs in
+/// its name, where [`CVES_LEFT_OUT`] is set.
+pub(crate) const FIXES_NONE: &str = "cranix:patch-fixes-none";
+
 /// Where a patch is from. One of nixpkgs itself has no address but its file
 /// name.
 pub(crate) fn patch_url(p: &Patch) -> String {
@@ -100,13 +104,13 @@ fn patch(p: &Patch) -> Value {
 /// The patches in the `pedigree` of a component. Where their CVEs were left
 /// out, the names of the patches have them.
 pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
-    let partial: Vec<&str> = c["properties"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| p["name"] == PARTIAL)
-        .filter_map(|p| p["value"].as_str())
-        .collect();
+    let addresses = |property: &str| -> Vec<&str> {
+        let all = c["properties"].as_array().into_iter().flatten();
+        all.filter(|p| p["name"] == property)
+            .filter_map(|p| p["value"].as_str())
+            .collect()
+    };
+    let (partial, fixes_none) = (addresses(PARTIAL), addresses(FIXES_NONE));
     let left_out = property(c, CVES_LEFT_OUT).is_some();
     let names: BTreeMap<&str, &str> = c["properties"]
         .as_array()
@@ -126,13 +130,12 @@ pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
                 None => at.rsplit('/').next().unwrap_or("").to_string(),
             };
             if left_out {
-                let partial = partial.contains(&at.as_str());
                 return Patch {
-                    cves: match partial {
+                    cves: match fixes_none.contains(&at.as_str()) {
                         true => Vec::new(),
                         false => crate::patches::cves(&format!("{name} {at}")),
                     },
-                    partial,
+                    partial: partial.contains(&at.as_str()),
                     name,
                     url: at.contains("://").then_some(at),
                     hash: None,

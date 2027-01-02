@@ -15,8 +15,8 @@ use cranix_core::hash::{HashAlgo, HashSink};
 use cranix_store::Store;
 use serde_json::{Map, Value, json};
 
-use crate::cyclonedx::{CVES_LEFT_OUT, PARTIAL, PATCH_NAME, patch_url, property};
-use crate::patches::Patch;
+use crate::cyclonedx::{CVES_LEFT_OUT, FIXES_NONE, PATCH_NAME, patch_url, property};
+use crate::patches::{Patch, cves};
 use crate::spdx::rfc3339;
 use crate::{Component, License, Result, Sbom, binaries, content_uuid, walk_files};
 
@@ -379,12 +379,32 @@ fn leave_out_cves(m: &mut Map<String, Value>, patches: &[Patch]) {
     props.push(prop(CVES_LEFT_OUT, "true"));
     for p in patches {
         let url = patch_url(p);
-        if p.cves.is_empty() && !p.partial {
-            props.push(prop(PARTIAL, &url));
+        if p.cves.is_empty() && !named_cves(p).is_empty() {
+            props.push(prop(FIXES_NONE, &url));
         } else if p.url.is_some() && !p.cves.is_empty() {
             props.push(prop(PATCH_NAME, &format!("{url} {}", p.name)));
         }
     }
+}
+
+/// The CVEs in the name and address of a patch.
+fn named_cves(p: &Patch) -> Vec<String> {
+    cves(&format!("{} {}", p.name, p.url.as_deref().unwrap_or("")))
+}
+
+/// The CVEs that merged documents say patches fix and that the names of the
+/// patches lack. The profile loses them, so that only [`patches_vex`] has
+/// them.
+pub fn lost_cves(sbom: &Sbom) -> BTreeSet<String> {
+    let raw = sbom.merged.iter().filter_map(|c| c.raw.as_ref());
+    let inside: Vec<Component> = raw.flat_map(crate::cyclonedx::inner).collect();
+    let all = sbom.merged.iter().chain(&inside);
+    all.flat_map(|c| &c.patches)
+        .flat_map(|p| {
+            let named = named_cves(p);
+            p.cves.iter().filter(move |c| !named.contains(c)).cloned()
+        })
+        .collect()
 }
 
 /// Gives a component of a merged document, and those inside it, the fields
@@ -468,7 +488,8 @@ pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result
             fill_merged(v);
             return;
         };
-        match c.unlisted.is_empty() && (!root || sbom.unresolved.is_empty()) {
+        let listed = c.unlisted.is_empty() && !crate::lacks_modules(store, c);
+        match listed && (!root || sbom.unresolved.is_empty()) {
             true => complete.push(key.clone()),
             false => incomplete.push(key.clone()),
         }
@@ -1097,6 +1118,15 @@ mod tests {
                 // Turned around, so that it fixes nothing.
                 patch("CVE-2026-0003.patch", None, &[], false),
                 patch("CVE-2026-0004-test.patch", None, &[], true),
+                // Without a part of its commit, such as the changelog.
+                patch(
+                    "CVE-2026-0005.patch",
+                    Some("https://x.org/5"),
+                    &["CVE-2026-0005"],
+                    true,
+                ),
+                // Its commit counts, as it is complete.
+                patch("fix.patch", Some("https://x.org/6"), &[], false),
             ],
             ..Default::default()
         };
@@ -1107,20 +1137,16 @@ mod tests {
         };
         let mut doc = crate::cyclonedx::document(&sbom);
         let v = &mut doc["metadata"]["component"];
+        let fixes = |v: &Value| -> Vec<(Vec<String>, bool)> {
+            let all = crate::cyclonedx::read_patches(v).into_iter();
+            all.map(|p| (p.cves, p.partial)).collect()
+        };
+        let before = fixes(v);
         assert!(v.to_string().contains("resolves"));
         leave_out_cves(v.as_object_mut().unwrap(), &c.patches);
         assert!(!v.to_string().contains("resolves"));
-        let read = crate::cyclonedx::read_patches(v);
-        let cves: Vec<&[String]> = read.iter().map(|p| p.cves.as_slice()).collect();
-        assert_eq!(
-            cves,
-            [
-                &["CVE-2026-0001".to_string()][..],
-                &["CVE-2026-0002".into()],
-                &[],
-                &[]
-            ]
-        );
+        assert_eq!(fixes(v), before);
+        assert!(before[4].1 && !before[5].1);
 
         // A merged component has the patch too, and a second one of the same
         // package does not.
@@ -1138,6 +1164,26 @@ mod tests {
         let of: Vec<&Value> = of.filter(|s| s["products"][0]["@id"] == "m").collect();
         assert_eq!(of.len(), 2);
         assert!(of[0]["products"][0]["identifiers"].is_null(), "{vex}");
+
+        // CVEs that only `resolves` of the document has are lost with it: the
+        // addresses of these two patches do not name them.
+        assert_eq!(
+            Vec::from_iter(lost_cves(&with)),
+            ["CVE-2026-0002", "CVE-2026-0005"]
+        );
+        let other = json!({ "type": "library", "bom-ref": "o", "name": "o", "components": [{
+            "type": "library", "bom-ref": "p", "name": "p", "pedigree": { "patches": [{
+                "type": "backport", "diff": { "url": "https://x.org/CVE-2026-0007.patch" },
+                "resolves": [
+                    { "type": "security", "id": "CVE-2026-0007" },
+                    { "type": "security", "id": "CVE-2026-0008" },
+                ],
+            }] },
+        }] });
+        let doc = json!({ "bomFormat": "CycloneDX", "components": [other] });
+        let mut lossy = sbom.clone();
+        crate::cyclonedx::merge(&mut lossy, &doc).unwrap();
+        assert_eq!(Vec::from_iter(lost_cves(&lossy)), ["CVE-2026-0008"]);
 
         // A document of another tool can have anything there.
         for odd in [

@@ -474,8 +474,8 @@ fn the_kernel_has_its_own_records() {
     assert_eq!(
         r["fixedInSeries"],
         json!([
-            { "id": "CVE-2025-1", "version": "6.18.70", "fixed": "6.18.34", "source": "osv:Linux/Kernel" },
-            { "id": "CVE-2025-5", "version": "6.18.70", "fixed": "6.18.16", "source": "osv:Linux/Kernel" },
+            { "id": "CVE-2025-1", "name": "linux", "version": "6.18.70", "fixed": "6.18.34", "source": "osv:Linux/Kernel" },
+            { "id": "CVE-2025-5", "name": "linux", "version": "6.18.70", "fixed": "6.18.16", "source": "osv:Linux/Kernel" },
         ])
     );
 }

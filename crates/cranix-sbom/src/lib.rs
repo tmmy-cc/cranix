@@ -391,6 +391,37 @@ pub fn missing_vendor_drvs(store: &Store, sbom: &Sbom) -> Vec<(StorePath, String
     out.into_iter().collect()
 }
 
+/// The attributes with the vendored dependencies of a package, and the
+/// ecosystem of the modules in them. Those of `""` are never listed.
+const VENDORED: [(&str, &str); 13] = [
+    ("cargoDeps", "cargo"),
+    ("goModules", "golang"),
+    ("npmDeps", "npm"),
+    ("pnpmDeps", "npm"),
+    ("offlineCache", "npm"),
+    ("yarnOfflineCache", "npm"),
+    ("mvnDeps", ""),
+    ("fetchedMavenDeps", ""),
+    ("mitmCache", ""),
+    ("gradleDeps", ""),
+    ("composerVendor", ""),
+    ("composerRepository", ""),
+    ("mixFodDeps", ""),
+];
+
+/// Whether the derivation of `c` has vendored dependencies of an ecosystem
+/// of which `c` lists no module.
+pub(crate) fn lacks_modules(store: &Store, c: &Component) -> bool {
+    let drv = store.dir.parse(&c.key).ok();
+    let Some(drv) = drv.and_then(|d| store.read_derivation(&d).ok()) else {
+        return false;
+    };
+    VENDORED.iter().any(|(attr, ecosystem)| {
+        !patches::attr(&drv, attr).is_empty()
+            && !c.embedded.iter().any(|e| e.ecosystem == *ecosystem)
+    })
+}
+
 /// `crate-<name>-<version>.tar.gz`, the downloads `importCargoLock` makes.
 fn crate_download(name: &str) -> Option<(String, String)> {
     let base = name.strip_prefix("crate-")?.strip_suffix(".tar.gz")?;
