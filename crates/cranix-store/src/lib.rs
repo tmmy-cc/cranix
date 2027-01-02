@@ -67,6 +67,7 @@ use cranix_core::{Derivation, DrvHash, FileIngestion, StoreDir, StorePath, nar};
 
 pub use fsutil::{canonicalise, copy_new};
 pub use missing::Missing;
+pub use nar_import::wrong_address;
 
 /// What checking a valid path found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +78,8 @@ pub enum Verdict {
     Missing,
     /// The contents hash to something else than recorded.
     Modified { expected: Hash, got: Hash },
+    /// The contents are as recorded, but not those of the content address.
+    Misaddressed(String),
     /// The contents could not be read.
     Unreadable(String),
 }
@@ -1559,7 +1562,8 @@ impl Store {
 
     /// Checks valid paths one by one, on all cores: whether they are there
     /// and, with `check_contents`, whether their contents still hash to
-    /// what was recorded. In the order of `paths`.
+    /// what was recorded and match their content address. In the order of
+    /// `paths`.
     pub fn verify_paths(
         &self,
         paths: &[StorePath],
@@ -1575,12 +1579,12 @@ impl Store {
             // A path that stopped being valid meanwhile, to a collector,
             // is not checked.
             if let Some(info) = self.query_info(p)? {
-                todo.push((p.clone(), self.real_path(p), info.nar_hash, info.nar_size));
+                todo.push((self.real_path(p), info));
             }
         }
         let done = std::sync::Mutex::new(BTreeMap::new());
         let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
-        substitute::parallel(&todo, jobs * 2, |(p, real, hash, size)| {
+        substitute::parallel(&todo, jobs * 2, |(real, info)| {
             // Without the contents nothing is read, as in Nix.
             let verdict = if !check_contents {
                 Verdict::Intact
@@ -1588,15 +1592,21 @@ impl Store {
                 Verdict::Missing
             } else {
                 match Store::nar_hash(real) {
-                    Ok((h, n)) if h == *hash && n == *size => Verdict::Intact,
+                    Ok((h, n)) if h == info.nar_hash && n == info.nar_size => {
+                        match wrong_address(&self.dir, info, || Ok(real.clone())) {
+                            Ok(None) => Verdict::Intact,
+                            Ok(Some(e)) => Verdict::Misaddressed(e),
+                            Err(e) => Verdict::Unreadable(e),
+                        }
+                    }
                     Ok((h, _)) => Verdict::Modified {
-                        expected: hash.clone(),
+                        expected: info.nar_hash.clone(),
                         got: h,
                     },
                     Err(e) => Verdict::Unreadable(e),
                 }
             };
-            done.lock().unwrap().insert(p.clone(), verdict);
+            done.lock().unwrap().insert(info.path.clone(), verdict);
         });
         let mut done = done.into_inner().unwrap();
         Ok(paths

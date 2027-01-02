@@ -99,6 +99,19 @@ impl Objects {
         Ok(object)
     }
 
+    /// What is wrong with the content address, if any, of the valid path of
+    /// `info`, whose contents have the recorded NAR hash.
+    pub fn wrong_address(
+        &mut self,
+        info: &cranix_store::PathInfo,
+    ) -> Result<Option<String>, String> {
+        let dir = self.dir().clone();
+        let mut object = None;
+        cranix_store::wrong_address(&dir, info, || {
+            Ok(object.insert(self.object(&info.path)?).files.clone())
+        })
+    }
+
     /// Writes the NAR of the valid path `p`.
     pub fn dump(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<(), String> {
         let not_valid = self.not_valid(p);

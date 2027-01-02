@@ -1333,7 +1333,9 @@ set to a non-empty value.
   from cache.nixos.org. With `--system FILE` it compares the closure of a NixOS
   system, of which both build what the cache lacks. When contents differ, Nix
   builds them up to eight times more, and files that vary between its own builds
-  too, such as `nixfmt`, are listed as unreproducible and do not fail the run.
+  too are listed as unreproducible and do not fail the run. `nixfmt` is built
+  with one core, since GHC before 9.12 gives other results each time when it
+  compiles modules in parallel.
   A build that fails is repeated once and listed as repeated. It runs nightly on
   both Linux systems in three parts each (`--part I/N`), with the systems
   `container` and `server` of `tests/parity`. `gh workflow run parity.yml -f

@@ -206,6 +206,15 @@ impl Client {
     }
 }
 
+/// An error when the process is to end or the client of `opts` is gone.
+pub(crate) fn check_stopped(opts: &BuildOptions) -> Result<()> {
+    interrupt::check()?;
+    match opts.client.as_ref().is_some_and(Client::is_gone) {
+        true => Err(interrupt::MESSAGE.into()),
+        false => Ok(()),
+    }
+}
+
 /// Runs `build` with options that end its builders at an interrupt, or once
 /// the client is gone; `on_stop` is called after that. The result is then
 /// that error, whatever `build` returned.
@@ -222,8 +231,7 @@ pub(crate) fn until_stopped<T>(
     if !interrupt::is_handled() && opts.client.is_none() {
         return build(opts);
     }
-    let is_stopped =
-        || interrupt::is_pending() || opts.client.as_ref().is_some_and(Client::is_gone);
+    let is_stopped = || check_stopped(opts).is_err();
     let building = interrupt::Building::start();
     let active = Active::new(cancel.clone());
     let ended = AtomicBool::new(false);

@@ -4,12 +4,12 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use cranix_core::hash::{Hash, HashAlgo, Hasher};
-use cranix_core::{Derivation, FileIngestion, StorePath, nar};
+use cranix_core::{Derivation, FileIngestion, StoreDir, StorePath, nar};
 
 use crate::{PathInfo, Registered, Result, Store, fsutil};
 
@@ -65,6 +65,118 @@ fn regular(at: &Path, p: &StorePath) -> Result<()> {
 pub(crate) fn read_file(at: &Path, p: &StorePath) -> Result<Vec<u8>> {
     regular(at, p)?;
     std::fs::read(at).map_err(|e| format!("reading '{}': {e}", at.display()))
+}
+
+/// What is wrong with the content address of a path, if it has one, whose
+/// contents have the recorded NAR hash already. `files` gives the place of
+/// the contents and is only asked for it when that hash does not tell.
+pub fn wrong_address(
+    dir: &StoreDir,
+    info: &PathInfo,
+    files: impl FnOnce() -> Result<PathBuf>,
+) -> Result<Option<String>> {
+    let Some(ca) = &info.ca else { return Ok(None) };
+    // Without a reference to itself this is the hash of the NAR.
+    if let Some(h) = ca.strip_prefix("fixed:r:")
+        && !info.references.contains(&info.path)
+        && let Ok(h) = Hash::parse(h, None)
+        && h == info.nar_hash
+    {
+        let path = dir.make_fixed_output_path(
+            FileIngestion::Recursive,
+            &h,
+            info.path.name(),
+            &info.references,
+            false,
+        )?;
+        if path == info.path {
+            return Ok(None);
+        }
+    }
+    let files = files()?;
+    let wrong = address_mismatch(dir, info, &files)?;
+    if wrong.is_none() || !ca.starts_with("fixed:") || info.references.is_empty() {
+        return Ok(wrong);
+    }
+    // Old releases of Nix recorded references of fixed outputs, which do not
+    // count in the names of these.
+    let mut alone = info.clone();
+    alone.references.clear();
+    Ok(address_mismatch(dir, &alone, &files)?.and(wrong))
+}
+
+/// Why the contents at `real` are not those that the content address of `info`
+/// names, or the name of its path does not follow from them. An error if they
+/// cannot be read.
+fn address_mismatch(dir: &StoreDir, info: &PathInfo, real: &Path) -> Result<Option<String>> {
+    let shown = dir.print(&info.path);
+    let Some(ca) = info.ca.as_deref() else {
+        return Ok(Some(format!("path '{shown}' is not content-addressed")));
+    };
+    let other = || {
+        Ok(Some(format!(
+            "content of '{shown}' does not match its content address"
+        )))
+    };
+    let unsupported = || {
+        Ok(Some(format!(
+            "unsupported content address '{ca}' of '{shown}'"
+        )))
+    };
+    let (kind, hash) = if let Some(h) = ca.strip_prefix("text:") {
+        (None, h)
+    } else if let Some(h) = ca.strip_prefix("fixed:r:") {
+        (Some(FileIngestion::Recursive), h)
+    } else if let Some(h) = ca.strip_prefix("fixed:git:") {
+        (Some(FileIngestion::Git), h)
+    } else if let Some(h) = ca.strip_prefix("fixed:") {
+        (Some(FileIngestion::Flat), h)
+    } else {
+        return unsupported();
+    };
+    let Ok(h) = Hash::parse(hash, None) else {
+        return unsupported();
+    };
+    if matches!(kind, None | Some(FileIngestion::Flat)) {
+        let m = std::fs::symlink_metadata(real)
+            .map_err(|e| format!("reading '{}': {e}", real.display()))?;
+        if !m.is_file() {
+            return Ok(Some(format!("path '{shown}' is not a regular file")));
+        }
+    }
+    let expected = match kind {
+        None => {
+            if Hash::digest(h.algo, &read_file(real, &info.path)?) != h {
+                return other();
+            }
+            dir.make_text_path(info.path.name(), &h, &info.references)
+        }
+        Some(method) => {
+            // References of the path to itself count as they did when its
+            // name was not known yet.
+            if crate::ca::hash_modulo(real, method, h.algo, info.path.hash_part())? != h {
+                return other();
+            }
+            let mut refs = info.references.clone();
+            let self_ref = refs.remove(&info.path);
+            dir.make_fixed_output_path(method, &h, info.path.name(), &refs, self_ref)
+        }
+    };
+    let expected = match expected {
+        Ok(p) => p,
+        Err(e) => {
+            return Ok(Some(format!(
+                "path '{shown}' has a bad content address: {e}"
+            )));
+        }
+    };
+    if expected != info.path {
+        return Ok(Some(format!(
+            "content-addressed path '{shown}' does not match its content address (expected '{}')",
+            dir.print(&expected)
+        )));
+    }
+    Ok(None)
 }
 
 /// What a sender tells of a path in the form Nix stores it. Signatures and
@@ -221,59 +333,10 @@ impl Store {
 
     /// [`Store::check_content_address`] with the contents at `real`.
     pub(crate) fn check_content_address_at(&self, info: &PathInfo, real: &Path) -> Result<()> {
-        let ca = info.ca.as_deref().ok_or_else(|| {
-            format!(
-                "path '{}' is not content-addressed",
-                self.dir.print(&info.path)
-            )
-        })?;
-        let parse = |s: &str| Hash::parse(s, None);
-        let expected = if let Some(h) = ca.strip_prefix("text:") {
-            let h = parse(h)?;
-            let data = read_file(real, &info.path)?;
-            if Hash::digest(h.algo, &data) != h {
-                return Err(format!(
-                    "content of '{}' does not match its content address",
-                    self.dir.print(&info.path)
-                ));
-            }
-            self.dir
-                .make_text_path(info.path.name(), &h, &info.references)?
-        } else if let Some(rest) = ca.strip_prefix("fixed:") {
-            let (method, h) = if let Some(h) = rest.strip_prefix("r:") {
-                (FileIngestion::Recursive, parse(h)?)
-            } else if let Some(h) = rest.strip_prefix("git:") {
-                (FileIngestion::Git, parse(h)?)
-            } else {
-                (FileIngestion::Flat, parse(rest)?)
-            };
-            if method == FileIngestion::Flat {
-                regular(real, &info.path)?;
-            }
-            // References of the path to itself count as they did when its
-            // name was not known yet.
-            let got = crate::ca::hash_modulo(real, method, h.algo, info.path.hash_part())?;
-            if got != h {
-                return Err(format!(
-                    "content of '{}' does not match its content address",
-                    self.dir.print(&info.path)
-                ));
-            }
-            let mut refs = info.references.clone();
-            let self_ref = refs.remove(&info.path);
-            self.dir
-                .make_fixed_output_path(method, &h, info.path.name(), &refs, self_ref)?
-        } else {
-            return Err(format!("unsupported content address '{ca}'"));
-        };
-        if expected != info.path {
-            return Err(format!(
-                "content-addressed path '{}' does not match its content address (expected '{}')",
-                self.dir.print(&info.path),
-                self.dir.print(&expected)
-            ));
+        match address_mismatch(&self.dir, info, real)? {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Fails unless the output paths that the derivation `text` names, in
@@ -497,6 +560,40 @@ mod tests {
         store.import_nar(&info, &nar_bytes[..]).unwrap();
         assert!(store.verify(&info.path).unwrap());
         store.check_content_address(&info).unwrap();
+        drop(store);
+        fsutil::remove_all(&root).unwrap();
+    }
+
+    /// Old releases of Nix recorded references of fixed outputs, whose names
+    /// do not count them.
+    #[test]
+    fn references_of_a_fixed_output_are_no_wrong_address() {
+        let root = std::env::temp_dir().join(format!("cranix-refs-test-{}", std::process::id()));
+        let _ = fsutil::remove_all(&root);
+        let store = Store::open_at(&root.join("s")).unwrap();
+        let input = store.add_text("i", b"i", &BTreeSet::new()).unwrap();
+        for (name, how) in [
+            ("flat", FileIngestion::Flat),
+            ("recursive", FileIngestion::Recursive),
+        ] {
+            let (good, bad) = (root.join("good"), root.join("bad"));
+            std::fs::write(&good, "good").unwrap();
+            std::fs::write(&bad, "bad").unwrap();
+            let p = store.add_path(&good, name, how, None).unwrap();
+            let mut info = store.query_info(&p).unwrap().unwrap();
+            info.references.insert(input.clone());
+            let check =
+                |info: &PathInfo, f: &Path| wrong_address(&store.dir, info, || Ok(f.into()));
+            assert_eq!(check(&info, &good).unwrap(), None);
+            info.nar_hash = Store::nar_hash(&bad).unwrap().0;
+            assert!(
+                check(&info, &bad)
+                    .unwrap()
+                    .unwrap()
+                    .contains("does not match")
+            );
+            assert!(check(&info, &root.join("none")).is_err());
+        }
         drop(store);
         fsutil::remove_all(&root).unwrap();
     }
