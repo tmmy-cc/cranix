@@ -27,8 +27,8 @@ bundle=$(cd "$2" && pwd)
 [ -x "$bundle/install" ] || fail "$bundle/install: not a release bundle"
 
 nix_version=2.35.6
-release=0.4.0
-release_sha256=fbe86e388e8a91bf3eb32654ff40aaacb265304739f1fea2c0206e48b0f4afd3
+release=0.5.0
+release_sha256=d66864d2d9f136c734f9920dc8f8fadc2f215956c5130641e1bce6cf90b34a13
 daemon_label=org.nixos.nix-daemon
 tmp=$(mktemp -d /tmp/cxmacos.XXXXXX)
 trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT

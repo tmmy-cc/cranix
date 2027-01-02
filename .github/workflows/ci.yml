@@ -142,9 +142,27 @@ jobs:
           .github/dev cargo test --locked -p cranix --test sandbox
           .github/dev tests/remote-builder.sh
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+      - name: develop in bash, zsh and fish
+        if: matrix.system != 'aarch64-darwin'
+        timeout-minutes: 25
+        env:
+          DEVELOP_LOG: ${{ runner.temp }}/develop.log
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          .github/dev python3 -u tests/develop.py || {
+            cat "$DEVELOP_LOG" || true
+            exit 1
+          }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
       - name: builds as root
         if: matrix.system != 'aarch64-darwin'
         run: sudo tests/root-builds.sh "$CRANIX"
+      - name: leftover processes of builds, in cgroups
+        if: matrix.system != 'aarch64-darwin'
+        run: |
+          t=$(.github/dev cargo test --workspace --locked --test cgroups --no-run --message-format json |
+            jq -r 'select(.target.name? == "cgroups") | .executable // empty')
+          sudo env PATH="$PATH" tests/cgroups.sh "$t"
       - name: killed clients and daemons, collections during builds
         timeout-minutes: 20
         run: |

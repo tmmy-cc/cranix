@@ -35,7 +35,8 @@ are the version's section of [CHANGELOG.md](CHANGELOG.md).
    minor release may change behaviour, a patch release only fixes.
 2. On a branch off `main`:
    - set `version` in `[workspace.package]` of `Cargo.toml`, and run
-     `nix develop -c cargo update --workspace` so `Cargo.lock` follows;
+     `nix develop -c cargo update --workspace` there and in `fuzz/`, so that
+     both `Cargo.lock` files follow;
    - in `CHANGELOG.md`, rename `## [Unreleased]` to
      `## [X.Y.Z] - YYYY-MM-DD` (today's date), add a new empty
      `## [Unreleased]` above it, and update the links at the bottom;
@@ -48,21 +49,23 @@ are the version's section of [CHANGELOG.md](CHANGELOG.md).
    - update the reference SBOMs, which name the version:
      `UPDATE_GOLDEN=1 nix develop -c cargo test -p cranix-sbom --test golden`;
    - check: `scripts/check-version.sh vX.Y.Z` prints the version.
-3. Commit as `chore(release): X.Y.Z`, open a pull request and merge it
-   when CI is green.
-4. Dry run on `main`: Actions → Release → Run workflow (dry run is
-   preselected), or `gh workflow run release.yml --ref main`. It builds
+3. Commit as `chore(release): X.Y.Z` and open a pull request. Merging it
+   deploys the website, whose release notes then name a version that
+   `install.sh` cannot download yet, so merge only when the dry run has
+   passed and the tag can follow at once.
+4. Dry run on the branch: Actions → Release → Run workflow (dry run is
+   preselected), or `gh workflow run release.yml --ref BRANCH`. It builds
    and signs everything and uploads the assets as the artifact
    `release-dry-run`. Download it and try the installer against it:
 
    ```bash
    gh run download RUN_ID -n release-dry-run -D /tmp/dry/download/vX.Y.Z
    CRANIX_RELEASE_URL=file:///tmp/dry CRANIX_VERSION=X.Y.Z \
-     CRANIX_COSIGN_IDENTITY='^https://github\.com/tmmy-cc/cranix/\.github/workflows/release\.yml@refs/heads/main$' \
+     CRANIX_COSIGN_IDENTITY='^https://github\.com/tmmy-cc/cranix/\.github/workflows/release\.yml@refs/heads/BRANCH$' \
      sh site/install.sh install --dry-run
    ```
 
-5. Tag the merged commit and push the tag:
+5. Merge when CI is green, tag the merged commit and push the tag:
 
    ```bash
    git tag -s vX.Y.Z -m "cranix X.Y.Z"
@@ -74,6 +77,10 @@ are the version's section of [CHANGELOG.md](CHANGELOG.md).
    `curl -sSfL https://cranix.cc/install.sh | sh -s -- install --dry-run`
    on a machine with cosign installed reports that it checked the
    signature.
+7. Move the release that the tests upgrade from to the new one: `release`
+   and its hashes in `nix/installer-vm-test.nix` and
+   `tests/macos-install.sh`, and the version in `docs/install.md`,
+   `docs/nixos.md` and `docs/security-review.md`.
 
 If the workflow fails after the tag is pushed, fix the cause on `main`,
 delete the tag (`git push origin :vX.Y.Z`; there is no release yet) and

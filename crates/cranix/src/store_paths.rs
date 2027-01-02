@@ -212,6 +212,10 @@ pub fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
                     );
                     status |= 1;
                 }
+                Verdict::Misaddressed(e) => {
+                    problem!("{e}");
+                    status |= 1;
+                }
                 Verdict::Unreadable(e) => {
                     eprintln!("error: {e}");
                     status |= 4;
@@ -284,7 +288,11 @@ fn verdicts(cli: &Cli, paths: &Entries) -> Result<Vec<(StorePath, Verdict)>, Str
         let verdict = match objects.dump(p, &mut sink) {
             Err(e) => Verdict::Unreadable(e),
             Ok(()) => match sink.finish().0 {
-                got if got == e.info.nar_hash => Verdict::Intact,
+                got if got == e.info.nar_hash => match objects.wrong_address(&e.info) {
+                    Ok(None) => Verdict::Intact,
+                    Ok(Some(e)) => Verdict::Misaddressed(e),
+                    Err(e) => Verdict::Unreadable(e),
+                },
                 got => Verdict::Modified {
                     expected: e.info.nar_hash.clone(),
                     got,

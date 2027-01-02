@@ -162,7 +162,7 @@ the switch to cranix is also a way back.
   from the release bundle on a NixOS VM without Nix, a user builds through
   the daemon, and `uninstall` leaves no users, files or units behind; it
   also upgrades a Nix multi-user install made by the installer for the
-  reference release and uninstalls back to it
+  reference release and uninstalls back to it, and upgrades cranix 0.5.0
   ([install.md](install.md#switching-from-nix-and-back));
   `nixos-upgrade`: a NixOS machine on the reference Nix switches to cranix
   and back

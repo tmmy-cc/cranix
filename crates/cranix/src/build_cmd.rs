@@ -334,6 +334,10 @@ fn build(
         true => Wanted::all(&paths),
         false => drvs.iter().collect(),
     };
+    if how.repair {
+        // What is missing is not built from what has to be repaired.
+        how.opts.intact.get_or_insert_default();
+    }
     // It takes a store that has the outputs itself.
     let present = || match how.hosted && !how.check && !how.repair {
         true => flake_cmd::present_outputs(ev, &wanted),
@@ -377,11 +381,15 @@ fn build(
         }
     }
     if how.repair {
-        let mut paths = opaque.clone();
-        paths.extend(built.values().flat_map(|o| o.values().cloned()));
         match &mut session {
-            Some(s) => s.repair(&paths)?,
-            None => ev.store.repair_closure(&paths, &how.opts)?,
+            // The daemon repaired what it was asked to build.
+            Some(_) if opaque.is_empty() => {}
+            Some(s) => s.repair(&opaque)?,
+            None => {
+                let mut paths = opaque.clone();
+                paths.extend(built.values().flat_map(|o| o.values().cloned()));
+                ev.store.repair_closure(&paths, &how.opts)?
+            }
         }
     }
     progress::close();

@@ -55,6 +55,12 @@
             each file and its hash. Nothing is kept, and the exit status is 2, while a
             finding that nobody assessed reaches --fail-on, which is any finding by
             default.</p>
+        <p class="Pp">Each --artifact is a file that is shipped, or a package that makes
+            some, such as an image. The statement gives their sizes and digests. A
+            package is refused unless its build needs the released one; of a file, no
+            more than the digests is known. --part adds the runtime closure of a package
+            that is shipped as well and that the other does not refer to, such as a boot
+            loader, to the SBOM and the scan.</p>
         <p class="Pp">The files are evidence. They are no statement of conformity.</p>
         </section>
         <section class="Sh">
@@ -76,6 +82,16 @@
             <i>PATH</i></a></dt>
           <dd>The builds' compiled source files, as a statement of compiled-sources or a
               directory of records.</dd>
+          <dt id="artifact"><a class="permalink" href="#artifact"><b>--artifact</b>
+            <i>INSTALLABLE</i></a></dt>
+          <dd>A file that is shipped, or a package that makes some.</dd>
+          <dt id="part"><a class="permalink" href="#part"><b>--part</b>
+            <i>INSTALLABLE</i></a></dt>
+          <dd>Add a package that is shipped and that the other does not refer to, such
+              as a boot loader.</dd>
+          <dt id="merge"><a class="permalink" href="#merge"><b>--merge</b>
+            <i>PATH</i></a></dt>
+          <dd>Merge the components of another SBOM document.</dd>
           <dt id="source"><a class="permalink" href="#source"><b>--source-archive</b></a></dt>
           <dd>Keep the sources as well.</dd>
           <dt id="sign"><a class="permalink" href="#sign"><b>--sign</b></a></dt>
@@ -181,7 +197,7 @@
         <table class="foot">
           <tr>
             <td class="foot-date">2026-11-28</td>
-            <td class="foot-os">cranix 0.4.0</td>
+            <td class="foot-os">cranix 0.5.1</td>
           </tr>
         </table>
     </main>

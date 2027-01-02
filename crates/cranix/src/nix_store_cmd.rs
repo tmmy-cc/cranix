@@ -101,11 +101,8 @@ pub fn run(cli: &Cli, args: &[String]) -> Result<(), String> {
         "repair-path" => {
             flags(&[])?;
             let dir = View::open(cli)?.dir().clone();
-            for a in &args {
-                check_cmd::repair_path(cli, &parse_store_path(&dir, a)?)?;
-            }
-            progress::close();
-            Ok(())
+            let paths = args.iter().map(|a| parse_store_path(&dir, a));
+            check_cmd::repair_paths(cli, paths.collect::<Result<Vec<_>, _>>()?)
         }
         "export" => {
             flags(&[])?;
@@ -187,7 +184,8 @@ fn verify_path(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut intact = true;
     for a in args {
         let p = parse_store_path(view.dir(), a)?;
-        let expected = view.valid(&p)?.info.nar_hash.clone();
+        let entry = view.valid(&p)?;
+        let expected = entry.info.nar_hash.clone();
         let mut sink = HashSink::new(expected.algo);
         objects.dump(&p, &mut sink)?;
         let got = sink.finish().0;
@@ -198,6 +196,9 @@ fn verify_path(cli: &Cli, args: &[String]) -> Result<(), String> {
                 shown(&expected),
                 shown(&got)
             );
+            intact = false;
+        } else if let Some(e) = objects.wrong_address(&entry.info)? {
+            problem!("{e}");
             intact = false;
         }
     }

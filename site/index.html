@@ -208,7 +208,7 @@
                             <tr><th scope="row">Daemon protocol</th><td>yes</td><td>yes</td><td>partial</td><td>yes</td></tr>
                             <tr><th scope="row">Flakes</th><td>experimental</td><td>experimental</td><td>no</td><td>yes, lock files compatible with Nix</td></tr>
                             <tr><th scope="row">Hardware-backed signing</th><td>no</td><td>no</td><td>no</td><td>PKCS#11 tokens, remote signer</td></tr>
-                            <tr><th scope="row">Installer</th><td>Linux, macOS</td><td>Linux, macOS</td><td>no</td><td>Linux, macOS; upgrades Nix or Lix in place</td></tr>
+                            <tr><th scope="row">Installer</th><td>Linux, macOS</td><td>Linux, macOS</td><td>no</td><td>Linux, macOS; upgrades Nix, Lix or an older cranix in place</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -392,7 +392,7 @@
                         <li><code>nix-env</code> and <code>nix profile</code>, sharing profiles with Nix; <code>nix-shell</code>, <code>nix develop</code>, <code>nix repl</code>; shell completion for bash, zsh and fish.</li>
                         <li>Error messages in Nix 2.35.6’s format, with source positions, traces and hints, and the <code>--debugger</code>.</li>
                         <li>Over 2,100 command lines of <code>nix</code> and the <code>nix-*</code> commands print what Nix prints and exit with its status. Every change is tested against Nix this way.</li>
-                        <li>The NixOS and nix-darwin modules, and an installer that upgrades Nix or Lix in place.</li>
+                        <li>The NixOS and nix-darwin modules, and an installer that upgrades Nix, Lix or an older cranix in place.</li>
                     </ul>
                     <h3>Target version</h3>
                     <p>cranix has a single target, Nix 2.35.6. It follows that release alone and writes only the formats of Nix 2.35.6, and it reads older data where it supports it. There is no mode that writes the formats of an earlier Nix. The daemon protocol negotiates instead: it serves clients from protocol 1.23 up, so a Nix 2.24 client and a current one both talk to a cranix daemon.</p>
@@ -564,6 +564,10 @@
                         <li><a href="man/cranix-config-show.1.html"><code>cranix-config-show(1)</code></a> print the settings in effect</li>
                         <li><a href="man/cranix-copy.1.html"><code>cranix-copy(1)</code></a> copy closures to or from a binary cache</li>
                         <li><a href="man/cranix-cra.1.html"><code>cranix-cra(1)</code></a> support the duties of the EU Cyber Resilience Act</li>
+                        <li><a href="man/cranix-cra-advisory.1.html"><code>cranix-cra-advisory(1)</code></a> write a CSAF 2.0 security advisory for users</li>
+                        <li><a href="man/cranix-cra-diff.1.html"><code>cranix-cra-diff(1)</code></a> tell what changed between two kept releases</li>
+                        <li><a href="man/cranix-cra-find.1.html"><code>cranix-cra-find(1)</code></a> name the kept releases that have a file</li>
+                        <li><a href="man/cranix-cra-record.1.html"><code>cranix-cra-record(1)</code></a> sign what was known and decided about a vulnerability, and when</li>
                         <li><a href="man/cranix-cra-release.1.html"><code>cranix-cra-release(1)</code></a> keep the evidence of a release for the technical documentation</li>
                         <li><a href="man/cranix-cra-report.1.html"><code>cranix-cra-report(1)</code></a> draft the notifications about an exploited vulnerability</li>
                         <li><a href="man/cranix-cra-verify.1.html"><code>cranix-cra-verify(1)</code></a> check the signature and files of kept releases</li>
@@ -691,6 +695,77 @@
                 </div>
                 <div class="prose release-notes reveal">
                     <!-- begin releases -->
+                    <h3 id="release-0.5.1">cranix 0.5.1 <span class="release-date"><time datetime="2027-01-02">2027-01-02</time></span></h3>
+                    <p>cranix 0.5.1 targets Nix 2.35.6, as 0.5.0 does. It finds and repairs paths that a cache replaced under 0.4.0 or earlier.</p>
+                    <p><strong>Check the store once after the upgrade</strong> if it ever took paths from a cache that you do not trust fully:</p>
+                    <ul>
+                        <li>First, <code>cranix store verify --all --no-trust</code> names the paths that are damaged or were replaced.</li>
+                        <li>Then <code>cranix store repair PATH</code>, as root or a trusted user, replaces such a path from a cache or by a build of its deriver. If neither is there, as for many sources, it fails: delete the path and what refers to it, and evaluate or fetch it again.</li>
+                        <li>Packages that were built on this machine from a replaced path pass the check, but keep what came from it. Delete them and build them again. <code>cranix build --rebuild</code> shows whether one differs.</li>
+                    </ul>
+                    <p><strong>From 0.4.0 or earlier, do not uninstall first</strong>, as the old installer asks: after a fresh install that deletes <code>/nix</code> with every package and profile in it. Run <code>curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade</code> instead. On NixOS and nix-darwin, update the flake input.</p>
+                    <h4>Security</h4>
+                    <ul>
+                        <li><code>store verify</code>, <code>nix-store --verify --check-contents</code> and <code>nix-store --verify-path</code> compare the contents of content-addressed paths with their address. A path whose contents a cache replaced under 0.4.0 or earlier passed as intact after an upgrade. <code>cranix store verify --all --no-trust</code> finds such paths, and <code>cranix store repair PATH</code> replaces them from a cache or by a build of their deriver, if there is one</li>
+                    </ul>
+                    <h4>Fixed</h4>
+                    <ul>
+                        <li>A repair fails when the path is still damaged after the build of its deriver. It reported success. One path that cannot be repaired no longer keeps the others from it, and no repair builds from paths or derivations that are damaged</li>
+                        <li>Git hashes of files whose names differ only in case are right on macOS, and two files that stand for the same name are an error</li>
+                    </ul>
+                    <h3 id="release-0.5.0">cranix 0.5.0 <span class="release-date"><time datetime="2027-01-02">2027-01-02</time></span></h3>
+                    <p>cranix 0.5.0 targets Nix 2.35.6, as 0.4.0 does. It fixes security problems of all earlier releases, so an upgrade is advised.</p>
+                    <p><strong>Upgrade with the installer of this release.</strong> The one of 0.4.0 and before asks for an uninstall first. Do not do that: after a fresh install it deletes <code>/nix</code> with every package and profile in it. Run <code>curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade</code> instead, which keeps them. On NixOS and nix-darwin, update the flake input.</p>
+                    <h4>Security</h4>
+                    <ul>
+                        <li>A path from a cache that needs no signature because of its content address is compared with that address, also by <code>store repair</code>. A cache could replace the contents of sources and other content-addressed paths without a trusted key. All releases up to 0.4.0 are affected</li>
+                        <li>Evaluating or building a flake in a local Git repository no longer runs programs that the configuration of the repository names, as monitor, filter, pager or hook, and the same goes for Mercurial. An unpacked archive could have brought such a configuration. All releases up to 0.4.0 are affected. As in Nix, filters that the configuration of the repository or an <code>includeIf</code> for its place names, such as those of <code>git-crypt</code>, do not take part, so a changed file of theirs makes the tree dirty. A partial clone no longer downloads what it lacks</li>
+                        <li>Archives of <code>github</code>, <code>gitlab</code> and <code>sourcehut</code> inputs are cached per host. One from another host could stand in for the archive of the same revision, unless a lock file had its hash. All releases up to 0.4.0 are affected</li>
+                        <li>Damaged or hostile tar archives and NAR listings end in an error, where they could crash cranix</li>
+                        <li>A builder has no longer the terminal of the caller, from which it could read and to which it could write. It runs in a session of its own, as in Nix. All releases up to 0.4.0 are affected</li>
+                    </ul>
+                    <h4>Added</h4>
+                    <ul>
+                        <li>The SBOM of a package has its patches with their addresses and hashes, and <code>vuln-scan</code> clears the vulnerabilities that they fix, by the CVEs in their names or by the commits that the advisory gives. The report lists them under <code>fixedByPatch</code></li>
+                        <li><code>vuln-db update</code> downloads CISA's catalogue of known exploited vulnerabilities and the EPSS scores. <code>vuln-scan</code> shows both and puts the findings that matter most first, and <code>--fail-on exploited</code>, also as <code>--fail-on high,exploited</code>, fails on a known exploited vulnerability</li>
+                        <li>With the new setting <code>record-sources</code>, builds on Linux record which source files their compilers read, and which ones in the source tree none did, also when a package unpacks its source into an output and deletes it there, as the kernel does. <code>cranix compiled-sources</code> writes the lists, which can be signed and uploaded to a cache. <code>--rebuild</code> makes them for packages that came from a cache, and <code>--debug-info</code> reads them from debug information</li>
+                        <li><code>vuln-scan --sources</code> dismisses the findings in code that no compiler read, by what <code>cranix compiled-sources</code> or a directory of records tells of the builds. <code>--write-vex</code> writes these assessments as OpenVEX, and the report has them under <code>notCompiled</code> with the files they rest on. The affected files come from CVE records (<code>vuln-db update --cve-list</code>), the affected packages from Go's advisories, and with <code>--fetch-fixes</code> the rest from the commits that fix a vulnerability</li>
+                        <li>A CycloneDX SBOM names the package whose outputs another one only arranges anew, as the kernel modules of a NixOS system do, in the property <code>cranix:repackages</code>. The record of the kernel's build counts for these too: in the example system it dismisses 42 of 335 findings</li>
+                        <li><code>cranix cra</code> supports duties that the EU Cyber Resilience Act gives to manufacturers. <code>cra release</code> keeps the SBOM, provenance, compiled source files, assessments and scan of a release in one signed directory, <code>cra watch</code> scans the kept releases and tells what is new, <code>cra report</code> drafts the notifications about an exploited vulnerability with their deadlines and the digests of the releases, and <code>cra verify</code> checks a kept release. <code>docs/cra.md</code> tells which requirement each part supports and what stays with the manufacturer</li>
+                    </ul>
+                    <h4>Fixed</h4>
+                    <ul>
+                        <li><code>cranix-installer upgrade</code> moves an installed cranix to the version of the installer and keeps the store, the profiles and <code>nix.conf</code>. It used to ask for an uninstall first, which deletes the store</li>
+                        <li><code>cranix-installer</code> copies a store path again when an earlier copy was cut off. It used to register the incomplete one</li>
+                        <li><code>cranix-installer uninstall</code> refuses when the generation of the Nix it goes back to was deleted, and changes nothing then</li>
+                        <li>A garbage collection removes what downloads, additions, imports and sandboxed builds left in the store directory when they were killed, once it is a day old</li>
+                        <li>Builds of root are sandboxed where the kernel refuses user namespaces, as in a chroot. <code>nixos-enter</code> could not build</li>
+                        <li><code>flake init</code> and <code>flake new</code> lay out the welcome text of a template, which is Markdown, as Nix does</li>
+                        <li><code>vuln-scan</code> leaves out products of the same name for something else: extensions of systems such as WordPress, and packages of another language than that of the component. A directory such as <code>dbus-1</code> that NixOS generates no longer counts as an old version of the package. Update the database with <code>vuln-db update</code> for this. The SBOM names Perl modules by their <code>pkg:cpan</code> purl and marks generated components with <code>cranix:generated</code>, and the report lists what was left out under <code>otherProducts</code></li>
+                        <li>With a daemon, <code>build --dry-run</code>, the list of what will be built, <code>nix-env -qas</code>, <code>nix-store --verify --repair</code> and the commands that look up substitutes follow <code>--option</code> and the settings of the user. They used those of the daemon, and could wait for a cache that <code>--option substituters &#x27;&#x27;</code> leaves out</li>
+                        <li>With a daemon, <code>build --dry-run</code> lists store paths that will be fetched, and <code>nix-shell --dry-run</code> plans for the store of the daemon</li>
+                        <li>Another machine reached with <code>ssh-ng</code> keeps its own settings for lookups and plans</li>
+                        <li><code>cranix run</code>, <code>shell</code>, <code>sbom</code> and <code>nix-shell</code> with a daemon tell once what will be built and fetched, where they told it twice</li>
+                        <li>On Linux, builds run in a store below another root, <code>--store local?root=DIR</code> or <code>nix-build --store DIR</code>, as <code>nixos-install</code> needs, and in the store of a user without a daemon. They always use the sandbox there, as in Nix. Such a store holds everything it needs itself and takes nothing from <code>/nix/store</code> unasked</li>
+                        <li>Another store of the machine serves as a substituter, as <code>auto?trusted=1</code>, <code>local?root=DIR</code> or <code>DIR</code> in <code>substituters</code>. <code>nixos-install</code> copies the packages of the installer this way</li>
+                        <li><code>nix-env --set</code> accepts settings such as <code>--extra-substituters</code>, copies a path that the store lacks from a substituter, and refuses one that nobody has</li>
+                        <li><code>cranix provenance</code> describes the outputs that are in the store, where it used to fail when a cache gave only some of them</li>
+                        <li><code>cranix provenance</code> and <code>cranix source-archive</code> take a NixOS configuration, as <code>cranix sbom</code> does</li>
+                        <li><code>cranix sbom</code> lists the download addresses and hashes of packages whose sources are in structured attributes, as in current nixpkgs</li>
+                        <li><code>vuln-scan</code> uses the CVE records of the kernel developers. CVEs that the stable series of a kernel has fixed are listed under <code>fixedInSeries</code> instead of as findings, and CVEs that the NVD has not analysed are found. In the example system 114 findings go and 313 are new. <code>vuln-db update</code> downloads the records with the ecosystem <code>Linux</code></li>
+                        <li><code>cranix cra release</code> removes the hidden directory that one left when it was killed more than a day ago</li>
+                        <li>On macOS the garbage collector keeps a root whose link is replaced at that moment. It could miss the root and delete what it keeps, or end with the error <code>Invalid argument</code></li>
+                        <li>On macOS <code>cranix profile add</code> keeps the packages of a profile that another process switches at that moment, where it could take the profile for empty</li>
+                        <li>A garbage collector root that is registered again is there all the time</li>
+                        <li>The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late</li>
+                        <li>When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it</li>
+                        <li>A path is taken from a cache whose compressed file changed after its entry was written, when the contents have the NAR hash of the entry, as in Nix. cache.nixos.org has such a path for x86_64-linux, and cranix compiled gcc 4.6 and what follows from source instead</li>
+                        <li><code>nix-store --realise</code> with <code>--dry-run</code>, <code>--check</code> or <code>--repair</code> takes the outputs of a derivation, as in <code>FILE.drv!out</code></li>
+                        <li><code>vuln-scan</code> finds the CVEs of Python, and those of curl, Expat and Node.js that the NVD lists under another name. The SBOM gave the Python interpreter the address of a PyPI package. Make the SBOM again for this</li>
+                        <li>The SBOM has a package whose cache names a derivation that the store lacks. It was missing without a word, and <code>sbom</code> warns about a path that has none at all</li>
+                        <li><code>vuln-scan</code> counts a finding as assessed only if each component that has it is. An assessment <code>affected</code> of one of two builds hid that nobody had looked at the other</li>
+                        <li>An SPDX document gives the address of a package in PyPI, npm or crates.io first, as the CycloneDX one does. Scanners take the first one, and missed the vulnerabilities of Python packages</li>
+                    </ul>
                     <h3 id="release-0.4.0">cranix 0.4.0 <span class="release-date"><time datetime="2026-12-30">2026-12-30</time></span></h3>
                     <p>cranix 0.4.0 targets Nix 2.35.6, as 0.3.1 does. It has every command and option of that release. Command lines that cranix used to take although Nix refuses them are errors now.</p>
                     <h4>Added</h4>

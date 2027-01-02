@@ -318,7 +318,10 @@ impl Session {
             crate::print_missing(c.store_dir(), &m, &order);
         }
         let store_dir = c.store_dir().clone();
-        let results = c.build_paths(&targets)?;
+        let results = match opts.intact {
+            Some(_) => c.repair_paths(&targets)?,
+            None => c.build_paths(&targets)?,
+        };
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
         let name_of = |d: &StorePath| match opts.own_results {
