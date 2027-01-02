@@ -7,9 +7,26 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+## [0.5.1] - 2027-01-02
+
+cranix 0.5.1 targets Nix 2.35.6, as 0.5.0 does. It finds and repairs paths
+that a cache replaced under 0.4.0 or earlier.
+
+**Check the store once after the upgrade** if it ever took paths from a cache
+that you do not trust fully:
+
+- First, `cranix store verify --all --no-trust` names the paths that are damaged or were replaced.
+- Then `cranix store repair PATH`, as root or a trusted user, replaces such a path from a cache or by a build of its deriver. If neither is there, as for many sources, it fails: delete the path and what refers to it, and evaluate or fetch it again.
+- Packages that were built on this machine from a replaced path pass the check, but keep what came from it. Delete them and build them again. `cranix build --rebuild` shows whether one differs.
+
+**From 0.4.0 or earlier, do not uninstall first**, as the old installer asks:
+after a fresh install that deletes `/nix` with every package and profile in
+it. Run `curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade` instead.
+On NixOS and nix-darwin, update the flake input.
+
 ### Security
 
-- `store verify`, `nix-store --verify --check-contents` and `nix-store --verify-path` compare the contents of content-addressed paths with their address. A path whose contents a cache replaced under 0.4.0 or earlier passed as intact after an upgrade. `cranix store verify --all --no-trust` finds such paths, and `cranix store repair PATH` replaces them from a cache or by a build of their deriver
+- `store verify`, `nix-store --verify --check-contents` and `nix-store --verify-path` compare the contents of content-addressed paths with their address. A path whose contents a cache replaced under 0.4.0 or earlier passed as intact after an upgrade. `cranix store verify --all --no-trust` finds such paths, and `cranix store repair PATH` replaces them from a cache or by a build of their deriver, if there is one
 
 ### Fixed
 
@@ -562,7 +579,8 @@ to 1.37, and it reads and writes Nix's store database.
 - Profile environments built by a Nix daemon now get a `manifest.json`
   (#25).
 
-[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/tmmy-cc/cranix/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/tmmy-cc/cranix/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/tmmy-cc/cranix/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/tmmy-cc/cranix/compare/v0.3.0...v0.3.1
